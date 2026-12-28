@@ -42,3 +42,22 @@ print(json.dumps({'ok': True, 'state': 'ready' if p.exists() else 'stopped', 'ap
             self.assertEqual(cli('stop', 'test')[1]['state'], 'stopped')
             for path in (home / 'state/polystrata-tui/configs').glob('*.json'):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_external_rejects_unidentified_and_redirected_server(self):
+        import http.server
+        import threading
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"lifecycle_authority": true}')
+            def log_message(self, *args): pass
+        with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with self.assertRaises(RuntimeError):
+                    runtime.status(port=server.server_port)
+            finally:
+                server.shutdown()
+                thread.join()

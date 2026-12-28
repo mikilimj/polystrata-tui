@@ -38,6 +38,8 @@ def _native(*args, foreground=False):
         data = json.loads(result.stdout)
     except ValueError:
         raise RuntimeError('native runtime returned invalid JSON') from None
+    if not isinstance(data, dict):
+        raise RuntimeError('native runtime returned invalid JSON object')
     if data.get('ok') is False:
         raise RuntimeError('native runtime operation failed; inspect private logs')
     return data
@@ -61,14 +63,44 @@ def _external(port, endpoint):
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError('port must be between 1 and 65535')
     url = f'http://127.0.0.1:{port}'
-    try:
-        with urllib.request.urlopen(url + endpoint, timeout=3) as response:
-            data = json.load(response)
-    except (OSError, ValueError):
-        raise RuntimeError('external server unavailable or requires authentication') from None
-    # Only numerical telemetry and known readiness fields cross the public seam.
-    safe = {k: v for k, v in data.items() if isinstance(v, (int, float, bool)) or k in ('model_state', 'readiness_state')}
-    return {'ownership': 'external', 'lifecycle_authority': False, 'api_url': url, **safe}
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    def fetch(route):
+        try:
+            with opener.open(url + route, timeout=3) as response:
+                raw = response.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024:
+                raise ValueError('oversized response')
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError('expected object')
+            return data
+        except (OSError, ValueError, RecursionError):
+            raise RuntimeError('external server unavailable or invalid response') from None
+    identity = fetch('/v1/status')
+    if identity.get('service') != 'strata':
+        raise RuntimeError('endpoint is not a PolyStrata server')
+    data = identity if endpoint == '/health' else fetch(endpoint)
+    # Only numeric leaves of known telemetry sections are public, never request bodies.
+    def numeric(value, depth=0):
+        if depth > 8:
+            return None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            import math
+            return value if math.isfinite(value) else None
+        if isinstance(value, dict):
+            return {k: numeric(v, depth + 1) for k, v in value.items()
+                    if k in METRIC_FIELDS}
+        return None
+    safe = {k: numeric(data[k]) for k in ('hardware', 'totals', 'live', 'time', 'requests_kept') if k in data}
+    safe['last_timings'] = numeric(identity.get('last_timings'))
+    safe['loaded'] = identity.get('loaded') is True
+    return {**safe, 'ownership': 'external', 'lifecycle_authority': False, 'api_url': url}
+
+
+METRIC_FIELDS = set('gpu_util gpu_temp gpu_power gpu_mem_used gpu_mem_total ram_used ram_total cpu_percent swap_used requests input_tokens output_tokens prompt_tokens completion_tokens prompt_ms decode_ms prefill_ms total_ms tokens_per_second tok_s prompt_tok_s decode_tok_s busy queued in_flight'.split())
 
 
 def status(name=None, *, port=None):
@@ -118,14 +150,21 @@ def _run(name, *, restart=False, foreground=False):
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
-    if not (root / 'profiles' / (profile + '.json')).exists():
-        _native('profile', 'create', profile, '--from-config', str(path), '--output', 'json')
-    if running:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        return _public(_native('runtime', 'restart', '--profile', profile, '--allow-source-migration', '--if-source-sha256', digest, '--output', 'json'))
-    if foreground:
-        return _native('serve', '--profile', profile, foreground=True)
-    return _public(_owned(name, 'start'))
+    try:
+        if not (root / 'profiles' / (profile + '.json')).exists():
+            _native('profile', 'create', profile, '--from-config', str(path), '--output', 'json')
+        if running:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            return _public(_native('runtime', 'restart', '--profile', profile, '--allow-source-migration', '--if-source-sha256', digest, '--output', 'json'))
+        if foreground:
+            return _native('serve', '--profile', profile, foreground=True)
+        return _public(_owned(name, 'start'))
+    except Exception:
+        if old:
+            path.write_text(json.dumps(old))
+        else:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def restart(name):
@@ -148,9 +187,14 @@ def metrics(name=None, *, port=None):
 def logs(name, *, lines=100):
     if not 1 <= lines <= 10000:
         raise ValueError('lines must be between 1 and 10000')
-    path = _directory() / 'runtime' / (_name(name) + '.host.log')
+    path = _directory() / 'runtime' / (_name(name) + '.server.log')
     # Native logs may contain arbitrary engine output. Redact configured secrets.
-    text = '\n'.join(path.read_text(errors='replace').splitlines()[-lines:]) if path.exists() else ''
+    text = ''
+    if path.exists():
+        with path.open('rb') as stream:
+            stream.seek(0, 2)
+            stream.seek(max(0, stream.tell() - 2 * 1024 * 1024))
+            text = '\n'.join(stream.read().decode(errors='replace').splitlines()[-lines:])
     config = _directory() / 'configs' / (_name(name) + '.json')
     if config.exists():
         def redact(value):
