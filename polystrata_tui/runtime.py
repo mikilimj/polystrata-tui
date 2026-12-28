@@ -32,8 +32,6 @@ def _native(*args, foreground=False):
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f'native runtime command failed (exit {result.returncode}); inspect private logs')
-    if foreground:
-        return {'state': 'stopped'}
     try:
         data = json.loads(result.stdout)
     except ValueError:
@@ -59,10 +57,10 @@ def _owned(name, action='status'):
     return _native('runtime', action, '--profile', _name(name), '--output', 'json')
 
 
-def _external(port, endpoint):
+def _external(port, endpoint, *, url=None):
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError('port must be between 1 and 65535')
-    url = f'http://127.0.0.1:{port}'
+    url = url or f'http://127.0.0.1:{port}'
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
@@ -79,7 +77,7 @@ def _external(port, endpoint):
             return data
         except (OSError, ValueError, RecursionError):
             raise RuntimeError('external server unavailable or invalid response') from None
-    identity = fetch('/v1/status')
+    identity = fetch('/health' if endpoint == '/health' else '/v1/status')
     if identity.get('service') != 'strata':
         raise RuntimeError('endpoint is not a PolyStrata server')
     data = identity if endpoint == '/health' else fetch(endpoint)
@@ -98,7 +96,7 @@ def _external(port, endpoint):
     if isinstance(data.get('live'), dict) and data['live'].get('state') in ('reading', 'generating', 'unloaded', 'idle'):
         safe['live']['state'] = data['live']['state']
     safe['last_timings'] = numeric(identity.get('last_timings'))
-    safe['loaded'] = identity.get('loaded') is True
+    safe['loaded'] = identity.get('loaded') if isinstance(identity.get('loaded'), bool) else None
     return {**safe, 'ownership': 'external', 'lifecycle_authority': False, 'api_url': url}
 
 
@@ -141,8 +139,6 @@ def _ready(data, config):
                  config.get('lazy_load') is True and data.get('readiness_state') == 'unloaded')):
         raise RuntimeError('serving instance has no ready endpoint; inspect status and logs')
     result = _live(_public(data))
-    if result.get('loaded') is None:
-        raise RuntimeError('serving endpoint is unavailable; inspect status and logs')
     return result
 
 
@@ -150,8 +146,16 @@ def _live(data):
     if data.get('state') == 'ready':
         from urllib.parse import urlsplit
         try:
-            live = _external(urlsplit(data.get('api_url', '')).port, '/health')
+            endpoint = urlsplit(data.get('api_url', ''))
+            import ipaddress
+            if (endpoint.scheme != 'http' or endpoint.username or endpoint.password or
+                    endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment or
+                    not ipaddress.ip_address(endpoint.hostname).is_loopback):
+                raise ValueError('not a managed loopback endpoint')
+            live = _external(endpoint.port, '/health', url=data['api_url'].rstrip('/'))
             data['loaded'] = live['loaded']
+            if data['loaded'] is not None:
+                data['model_state'] = 'ready' if data['loaded'] else 'unloaded'
         except (ValueError, RuntimeError):
             data['loaded'] = None
         data['launch_readiness_state'] = data.get('readiness_state')
@@ -224,10 +228,17 @@ def metrics(name=None, *, port=None):
     if port is None:
         current = _owned(name)
         from urllib.parse import urlsplit
-        port = urlsplit(current.get('api_url', '')).port
+        endpoint = urlsplit(current.get('api_url', ''))
+        import ipaddress
+        if (current.get('state') != 'ready' or endpoint.scheme != 'http' or
+                endpoint.username or endpoint.password or endpoint.path not in ('', '/') or
+                endpoint.query or endpoint.fragment or
+                not ipaddress.ip_address(endpoint.hostname).is_loopback):
+            raise RuntimeError('server has no verified local endpoint')
+        port = endpoint.port
         if port is None:
             raise RuntimeError('server has no active endpoint')
-    result = _external(port, '/metrics')
+    result = _external(port, '/metrics', url=current['api_url'].rstrip('/') if name is not None else None)
     if name is not None:
         result.update(ownership='managed', lifecycle_authority=True)
     return result
