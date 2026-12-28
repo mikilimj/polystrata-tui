@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A terminal control panel and scriptable preset launcher for local PolyStrata models.">
+  <title>PolyStrata TUI</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      background: #101515;
+      color: #e8efeb;
+      font: 16px/1.6 system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .wrap { width: min(100% - 3rem, 67rem); margin-inline: auto; }
+    header { border-bottom: 1px solid #33443e; }
+    nav { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; padding-block: 1.2rem; }
+    nav span { margin-right: auto; font-weight: 720; }
+    a { color: #a4e7c2; text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid #a4e7c2; outline-offset: 4px; }
+    .hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 2rem; align-items: center; padding-block: clamp(3rem, 8vw, 7rem); }
+    h1 { margin: 0; font-size: clamp(2.7rem, 8vw, 5.2rem); line-height: 1; letter-spacing: -.06em; }
+    h2 { margin: 0 0 .45rem; font-size: 1.2rem; }
+    p { margin: 0; color: #b6c7bf; }
+    .hero p { margin-top: 1.2rem; max-width: 35ch; font-size: 1.16rem; }
+    figure { min-width: 0; margin: 0; border: 1px solid #406054; border-radius: .75rem; background: #16211d; }
+    figcaption { padding: .65rem 1rem; border-bottom: 1px solid #406054; color: #c4d6ce; font-size: .9rem; }
+    pre { margin: 0; padding: 1.35rem 1rem; overflow-x: auto; color: #a4e7c2; font-size: .95rem; }
+    .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem; padding-block: 1.75rem 3rem; border-top: 1px solid #33443e; }
+    footer { border-top: 1px solid #33443e; padding-block: 1.2rem 2rem; }
+    @media (max-width: 46rem) {
+      .hero, .features { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="wrap" aria-label="Project links">
+      <span>PolyStrata TUI</span>
+      <a href="https://github.com/mikilimj/polystrata-tui">GitHub</a>
+      <a href="https://github.com/mikilimj/polystrata-tui/issues">Issues</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="project-title">
+      <div>
+        <h1 id="project-title">PolyStrata TUI</h1>
+        <p>A terminal control panel and scriptable preset launcher for local PolyStrata models.</p>
+      </div>
+      <figure>
+        <figcaption>Planned launch command</figcaption>
+        <pre><code>polystrata-tui run preset1</code></pre>
+      </figure>
+    </section>
+    <section class="features" aria-label="First release features">
+      <div>
+        <h2>Manage local models</h2>
+        <p>Import existing model files, download supported models, and edit reusable launch presets.</p>
+      </div>
+      <div>
+        <h2>Monitor serving</h2>
+        <p>Start, stop, and restart your presets, and inspect live server status, logs, and metrics.</p>
+      </div>
+      <div>
+        <h2>Launch from scripts</h2>
+        <p>Start a preset in the background so external agents can use its inference endpoint with the TUI closed.</p>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <p class="wrap">In design for Linux and the PolyStrata AUR package. <a href="https://github.com/mikilimj/polystrata-tui/blob/main/docs/scope.md">Read the release scope</a>.</p>
+  </footer>
+</body>
+</html>
