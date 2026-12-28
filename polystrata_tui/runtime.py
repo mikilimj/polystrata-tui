@@ -1,0 +1,196 @@
+"""Private native runtime ownership shared by the CLI and TUI."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+from . import models, presets
+
+
+def _directory():
+    root = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'polystrata-tui'
+    for path in (root, root / 'profiles', root / 'runtime', root / 'configs'):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        st = path.lstat()
+        if path.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise RuntimeError('runtime directories must be private and owned by this user')
+    return root.resolve()
+
+
+def _native(*args, foreground=False):
+    root = _directory()
+    env = dict(os.environ, STRATA_PROFILE_DIR=str(root / 'profiles'), STRATA_RUNTIME_DIR=str(root / 'runtime'))
+    terminal = models.terminal()
+    python = next((p for p in (terminal / '.venv/bin/python', terminal / 'python/bin/python3') if p.is_file()), Path(sys.executable))
+    command = [str(python), str(terminal / 'strata.py'), *args]
+    result = subprocess.run(command, env=env, capture_output=not foreground, text=True)
+    if result.returncode:
+        raise RuntimeError(f'native runtime command failed (exit {result.returncode}); inspect private logs')
+    if foreground:
+        return {'state': 'stopped'}
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise RuntimeError('native runtime returned invalid JSON') from None
+    if data.get('ok') is False:
+        raise RuntimeError('native runtime operation failed; inspect private logs')
+    return data
+
+
+def _public(data):
+    allowed = {'ok', 'state', 'api_url', 'readiness_state', 'generation_ready', 'model_state', 'profile', 'instance_id'}
+    return {k: v for k, v in data.items() if k in allowed}
+
+
+def _name(name):
+    presets._name(name)
+    return 'tui-' + hashlib.sha256(name.encode()).hexdigest()[:24]
+
+
+def _owned(name, action='status'):
+    return _native('runtime', action, '--profile', _name(name), '--output', 'json')
+
+
+def _external(port, endpoint):
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError('port must be between 1 and 65535')
+    url = f'http://127.0.0.1:{port}'
+    try:
+        with urllib.request.urlopen(url + endpoint, timeout=3) as response:
+            data = json.load(response)
+    except (OSError, ValueError):
+        raise RuntimeError('external server unavailable or requires authentication') from None
+    # Only numerical telemetry and known readiness fields cross the public seam.
+    safe = {k: v for k, v in data.items() if isinstance(v, (int, float, bool)) or k in ('model_state', 'readiness_state')}
+    return {'ownership': 'external', 'lifecycle_authority': False, 'api_url': url, **safe}
+
+
+def status(name=None, *, port=None):
+    if port is not None:
+        return _external(port, '/health')
+    return dict(_public(_owned(name)), ownership='managed', lifecycle_authority=True)
+
+
+def stop(name):
+    return _public(_owned(name, 'stop'))
+
+
+def run(name, *, restart=False, foreground=False):
+    lock = _directory() / (_name(name) + ".lock")
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        return _run(name, restart=restart, foreground=foreground)
+
+
+def _run(name, *, restart=False, foreground=False):
+    profile = _name(name)
+    config = presets.resolve(presets.PresetStore().show(name), models.installed())
+    root = _directory()
+    path = root / 'configs' / (profile + '.json')
+    current = _owned(name)
+    running = current.get('state') not in ('stopped', 'stale', 'failed')
+    same = path.exists() and json.loads(path.read_text()) == config
+    if running and not restart:
+        if not same:
+            raise RuntimeError('effective settings changed; explicit restart required')
+        if current.get('state') != 'ready':
+            raise RuntimeError('serving instance is not ready')
+        return dict(_public(current), reused=True)
+    port = config.get('port', 8095)
+    old = json.loads(path.read_text()) if path.exists() else {}
+    with socket.socket() as sock:
+        try:
+            if not running or port != old.get('port', 8095):
+                sock.bind(('127.0.0.1', port))
+        except OSError:
+            raise RuntimeError(f'port {port} is occupied by another server; no lifecycle authority') from None
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(config, stream)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    if not (root / 'profiles' / (profile + '.json')).exists():
+        _native('profile', 'create', profile, '--from-config', str(path), '--output', 'json')
+    if running:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return _public(_native('runtime', 'restart', '--profile', profile, '--allow-source-migration', '--if-source-sha256', digest, '--output', 'json'))
+    if foreground:
+        return _native('serve', '--profile', profile, foreground=True)
+    return _public(_owned(name, 'start'))
+
+
+def restart(name):
+    return run(name, restart=True)
+
+
+def metrics(name=None, *, port=None):
+    if port is None:
+        current = _owned(name)
+        from urllib.parse import urlsplit
+        port = urlsplit(current.get('api_url', '')).port
+        if port is None:
+            raise RuntimeError('server has no active endpoint')
+    result = _external(port, '/metrics')
+    if name is not None:
+        result.update(ownership='managed', lifecycle_authority=True)
+    return result
+
+
+def logs(name, *, lines=100):
+    if not 1 <= lines <= 10000:
+        raise ValueError('lines must be between 1 and 10000')
+    path = _directory() / 'runtime' / (_name(name) + '.host.log')
+    # Native logs may contain arbitrary engine output. Redact configured secrets.
+    text = '\n'.join(path.read_text(errors='replace').splitlines()[-lines:]) if path.exists() else ''
+    config = _directory() / 'configs' / (_name(name) + '.json')
+    if config.exists():
+        def redact(value):
+            nonlocal text
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if any(s in key.lower() for s in ('key', 'token', 'secret', 'password')) and isinstance(item, str) and item:
+                        text = text.replace(item, '[REDACTED]')
+                    else:
+                        redact(item)
+        saved = json.loads(config.read_text())
+        redact(saved)
+        for key in ('args', 'user_args'):
+            argv = saved.get(key, [])
+            for i, token in enumerate(argv):
+                if token.startswith('--') and any(word in token.lower() for word in ('key', 'token', 'secret', 'password')):
+                    secret = token.split('=', 1)[1] if '=' in token else (argv[i + 1] if i + 1 < len(argv) else '')
+                    if secret:
+                        text = text.replace(secret, '[REDACTED]')
+    return {'logs': text}
+
+
+def add_commands(commands):
+    for action in ('run', 'restart', 'stop', 'status', 'metrics', 'logs'):
+        parser = commands.add_parser(action)
+        parser.add_argument('name', nargs='?' if action in ('status', 'metrics') else None)
+        if action in ('status', 'metrics'):
+            parser.add_argument('--port', type=int)
+        if action == 'run':
+            parser.add_argument('--foreground', action='store_true')
+        if action == 'logs':
+            parser.add_argument('--lines', type=int, default=100)
+        def handle(args, action=action):
+            if action in ('status', 'metrics'):
+                if bool(args.name) == (args.port is not None):
+                    raise ValueError('provide either a preset name or --port')
+                return globals()[action](args.name, port=args.port)
+            if action == 'run':
+                return run(args.name, foreground=args.foreground)
+            if action == 'logs':
+                return logs(args.name, lines=args.lines)
+            return globals()[action](args.name)
+        parser.set_defaults(handler=handle)

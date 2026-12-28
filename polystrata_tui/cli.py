@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, models, presets
+from . import __version__, models, presets, runtime
 
 
 class Parser(argparse.ArgumentParser):
@@ -14,6 +14,9 @@ class Parser(argparse.ArgumentParser):
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        from . import tui
+        return tui.main()
     # Accept the output switch at any command depth; after -- it belongs to native.
     boundary = argv.index('--') if '--' in argv else len(argv)
     as_json = '--json' in argv[:boundary]
@@ -24,6 +27,7 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     models.add_commands(commands)
     presets.add_commands(commands)
+    runtime.add_commands(commands)
     native = commands.add_parser('native', help='explicitly run a native strata command; use -- before its arguments')
     native.add_argument('arguments', nargs=argparse.REMAINDER)
     native.set_defaults(handler=lambda args: models.native(args.arguments))
