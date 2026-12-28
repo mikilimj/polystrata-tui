@@ -129,3 +129,19 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(any('OLD STATUS' in frame for frame in screen.frames))
         finally:
             release.set()
+
+    def test_monitor_recovers_after_failure_without_tight_retry(self):
+        calls = []
+        def cli(*args):
+            if args[0] == 'models': return {'models': {}}
+            if args[0] == 'presets': return [{'name': 'daily'}]
+            calls.append(args)
+            if len(calls) == 1: raise RuntimeError('temporary failure')
+            return {'state': 'RECOVERED'}
+        screen = Screen([-1] * 30 + [ord('q')])
+        ticks = iter(range(1000))
+        with patch('polystrata_tui.tui.time.monotonic', side_effect=lambda: next(ticks)):
+            self.assertEqual(tui.Panel(screen, command=cli).run(), 0)
+        self.assertTrue(any('temporary failure' in frame for frame in screen.frames))
+        self.assertTrue(any('RECOVERED' in frame for frame in screen.frames))
+        self.assertLess(len(calls), 20)

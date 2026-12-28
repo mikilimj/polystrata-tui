@@ -21,26 +21,29 @@ def installed() -> dict[str, Path]:
     return found
 
 
-def execute(command: list[str]) -> dict:
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+def execute(command: list[str], *, capture=True) -> dict:
+    result = subprocess.run(command, stdin=subprocess.DEVNULL if capture else None, capture_output=capture, text=True)
     if result.returncode:
         raise RuntimeError(f'native command failed ({result.returncode}): '
-                           f'{result.stderr.strip() or result.stdout.strip()}')
+                           f'{(result.stderr or result.stdout or "see terminal output").strip()}')
     return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
 
 
-def native(arguments: list[str]) -> dict:
+def native(arguments: list[str], *, capture=True) -> dict:
     if arguments and arguments[0] == '--':
         arguments = arguments[1:]
     if not arguments:
         raise ValueError('native requires a PolyStrata command (for example status or tune --help)')
+    return execute([*native_command(), *arguments], capture=capture)
+
+def native_command():
     root = terminal()
     script = root / 'strata.py'
     if not script.is_file():
         raise RuntimeError(f'native command not installed: {script}; install PolyStrata first')
     python = next((p for p in (root / '.venv/bin/python', root / 'python/bin/python3')
                    if p.is_file() and os.access(p, os.X_OK)), Path(sys.executable))
-    return execute([str(python), str(script), *arguments])
+    return [str(python), str(script)]
 
 
 def install(family: str, model: str, gguf_dir: str | None = None) -> dict:

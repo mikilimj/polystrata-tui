@@ -4,7 +4,7 @@ A terminal control panel and scriptable launcher for local [PolyStrata](https://
 
 ## Install and open
 
-Install the PolyStrata AUR package and make sure its `strata` command is available. You also need Python 3.10 or newer. From this checkout, install the launcher in an isolated environment with pipx.
+Install the PolyStrata AUR package and make sure its `polystrata` launcher is available. Native commands use the installed `terminal/strata.py`. You also need Python 3.10 or newer. From this checkout, install the launcher in an isolated environment with pipx.
 
 ```sh
 pipx install .
@@ -64,3 +64,7 @@ polystrata-tui native -- connect --help
 ```
 
 See the [release scope](docs/scope.md), [design decisions](docs/adr/), and [project website](https://mikilimj.github.io/polystrata-tui/).
+
+Press `?` for help. `e` opens common settings, `a` searches advanced settings, and PgUp/PgDn scroll settings and readouts.
+
+`native -- COMMAND` inherits terminal input and output for interactive tools. Add `--json` before `native` to capture its output in one JSON result. `run --foreground` stays attached to the terminal, requires the preset to be stopped, and cannot be combined with `--json`. The native server handles Ctrl+C and returns its own exit code.

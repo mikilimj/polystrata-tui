@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
+import textwrap
 
 from . import presets
 
@@ -112,11 +113,17 @@ class Panel:
         self.screen.timeout(-1)
         try:
             while True:
-                height, _ = self.screen.getmaxyx()
-                self.line(height - 2, ' ' * self.screen.getmaxyx()[1])
-                self.line(height - 2, label + ': ' + value)
+                height, width = self.screen.getmaxyx()
+                rows = textwrap.wrap(label, max(1, width - 1))[-max(1, height - 3):]
+                for row, text in enumerate(rows, height - 2 - len(rows)):
+                    self.line(row, text.ljust(width - 1))
+                self.line(height - 2, ('> ' + value[-max(1, width - 4):]).ljust(width - 1))
                 self.screen.refresh()
                 key = self.screen.getch()
+                if key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+                    self.offset = max(0, min(max(0, len(self.details) - 1), self.offset + (8 if key == curses.KEY_NPAGE else -8)))
+                    self.draw()
+                    continue
                 if key == 27:
                     return None
                 if key in (10, 13):
@@ -137,7 +144,9 @@ class Panel:
                 self.future.cancel()  # A read-only poll must not block an explicit action.
             else:
                 raise ValueError('Wait for the current operation to finish.')
-        self.message = 'Working: ' + shlex.join(args)
+        if not monitor:
+            self.message = 'Working: ' + shlex.join(args)
+        self.request_message = self.message
         self.future = self.pool.submit(self.call, *args)
         self.setup_pending = setup
         self.monitor_pending = monitor
@@ -166,7 +175,8 @@ class Panel:
         if advanced:
             items.sort(key=lambda s: s['key'] != 'raw_flags')
         data = self.call('presets', 'show', name)
-        self.details = ['Settings: type key to edit; Esc cancels.']
+        self.offset = 0
+        self.details = ['Settings: type any matching key; PgUp/PgDn scroll; Esc cancels.']
         for item in items:
             key = item['key']
             value = data['raw_flags'] if key == 'raw_flags' else data['overrides'].get(key, '(inherited from installed model)')
@@ -228,7 +238,7 @@ class Panel:
                 port = int(value)
                 if not 1 <= port <= 65535:
                     raise ValueError('Port must be 1–65535')
-                self.port, self.view, self.details = port, 'status', []
+                self.port, self.view, self.details, self.offset = port, 'status', [], 0
                 self.next_refresh = 0
         elif key == ord('p'):
             self.port = None
@@ -270,10 +280,11 @@ class Panel:
                     try:
                         result = future.result()
                         current = (self.port, self.names[self.index] if self.names else None, self.view)
-                        if self.monitor_pending and (self.error or current != self.request_target):
-                            self.next_refresh = 0
+                        if self.monitor_pending and (current != self.request_target or self.message != self.request_message):
+                            self.next_refresh = time.monotonic() + 3
                             continue
                         self.details = readable(result)
+                        self.offset = min(self.offset, max(0, len(self.details) - 1))
                         self.error = False
                         if self.setup_pending:
                             self.reload()
@@ -282,7 +293,7 @@ class Panel:
                             self.message = 'Updated ' + time.strftime('%H:%M:%S')
                     except (OSError, ValueError, RuntimeError) as exc:
                         current = (self.port, self.names[self.index] if self.names else None, self.view)
-                        if not self.error and (not self.monitor_pending or current == self.request_target):
+                        if not self.monitor_pending or (current == self.request_target and self.message == self.request_message):
                             self.message, self.error = str(exc), True
                     self.next_refresh = time.monotonic() + 3
                 self.draw()

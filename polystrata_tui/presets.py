@@ -132,7 +132,7 @@ class PresetStore:
         self._write(data, create=True)
         return data
 
-    def edit(self, name, overrides=None, reset=(), raw_flags=None, model=None):
+    def edit(self, name, overrides=None, reset=(), raw_flags=None, model=None, installed=None):
         data = self.show(name)
         for key in reset:
             if key == 'raw_flags':
@@ -149,6 +149,8 @@ class PresetStore:
         if model is not None:
             data['model'] = model
         _preset(data)
+        if installed is not None:
+            resolve(data, installed)
         self._write(data)
         return data
 
@@ -224,6 +226,7 @@ def resolve(preset, installed):
     cfg['user_args'] = user
     if cfg.get('lazy_load') and cfg.get('vision'):
         raise ValueError('lazy loading is text-only; model has vision enabled')
+    _validate({key: cfg[key] for key in ('port', 'host', 'lazy_load') if key in cfg})
     return cfg
 
 
@@ -279,22 +282,7 @@ def _handle(args):
         data = {'name': args.name, 'model': args.model, 'overrides': overrides, 'raw_flags': _raw(args.raw_flags or [])}
         resolve(data, _installed(args))
         return store.create(args.name, args.model, overrides, args.raw_flags)
-    # Validate the proposed effective config before changing the saved preset.
-    data = store.show(args.name)
-    for key in args.reset:
-        if key == 'raw_flags':
-            data['raw_flags'] = []
-        else:
-            if key not in SETTINGS:
-                raise ValueError(f'unknown setting: {key}')
-            data['overrides'].pop(key, None)
-    data['overrides'].update(overrides)
-    if args.model is not None:
-        data['model'] = args.model
-    if args.raw_flags is not None:
-        data['raw_flags'] = _raw(args.raw_flags)
-    resolve(data, _installed(args))
-    return store.edit(args.name, overrides, args.reset, args.raw_flags, args.model)
+    return store.edit(args.name, overrides, args.reset, args.raw_flags, args.model, _installed(args))
 
 
 def add_commands(subparsers):

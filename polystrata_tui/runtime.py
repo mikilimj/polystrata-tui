@@ -1,4 +1,5 @@
 """Private native runtime ownership shared by the CLI and TUI."""
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -6,7 +7,6 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import urllib.request
 
@@ -26,10 +26,10 @@ def _directory():
 def _native(*args, foreground=False):
     root = _directory()
     env = dict(os.environ, STRATA_PROFILE_DIR=str(root / 'profiles'), STRATA_RUNTIME_DIR=str(root / 'runtime'))
-    terminal = models.terminal()
-    python = next((p for p in (terminal / '.venv/bin/python', terminal / 'python/bin/python3') if p.is_file()), Path(sys.executable))
-    command = [str(python), str(terminal / 'strata.py'), *args]
-    result = subprocess.run(command, env=env, capture_output=not foreground, text=True)
+    command = [*models.native_command(), *args]
+    if foreground:
+        os.execvpe(command[0], command, env)
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f'native runtime command failed (exit {result.returncode}); inspect private logs')
     if foreground:
@@ -94,47 +94,87 @@ def _external(port, endpoint):
             return {k: numeric(v, depth + 1) for k, v in value.items()
                     if k in METRIC_FIELDS}
         return None
-    safe = {k: numeric(data[k]) for k in ('hardware', 'totals', 'live', 'time', 'requests_kept') if k in data}
+    safe = {k: numeric(data[k]) for k in ('hardware', 'totals', 'live', 'activity', 'time', 'requests_kept') if k in data}
+    if isinstance(data.get('live'), dict) and data['live'].get('state') in ('reading', 'generating', 'unloaded', 'idle'):
+        safe['live']['state'] = data['live']['state']
     safe['last_timings'] = numeric(identity.get('last_timings'))
     safe['loaded'] = identity.get('loaded') is True
     return {**safe, 'ownership': 'external', 'lifecycle_authority': False, 'api_url': url}
 
 
-METRIC_FIELDS = set('gpu_util gpu_temp gpu_power gpu_mem_used gpu_mem_total ram_used ram_total cpu_percent swap_used requests input_tokens output_tokens prompt_tokens completion_tokens prompt_ms decode_ms prefill_ms total_ms tokens_per_second tok_s prompt_tok_s decode_tok_s busy queued in_flight'.split())
+METRIC_FIELDS = set('prefill_tok_s_mean generated prompt_read prompt_total tok_s_mean elapsed elapsed_s max_tokens reused tok_s_window_s parallel running waiting admitting now cpu gpu memory uptime_s active pending completed total elapsed_ms tokens_per_s tokens_per_s_mean gpu_util gpu_temp gpu_power gpu_mem_used gpu_mem_total ram_used ram_total cpu_percent swap_used requests input_tokens output_tokens prompt_tokens completion_tokens prompt_ms decode_ms prefill_ms total_ms tokens_per_second tok_s prompt_tok_s decode_tok_s busy queued in_flight'.split())
 
 
 def status(name=None, *, port=None):
     if port is not None:
         return _external(port, '/health')
-    return dict(_public(_owned(name)), ownership='managed', lifecycle_authority=True)
+    presets.PresetStore().show(name)
+    return dict(_live(_public(_owned(name))), ownership='managed', lifecycle_authority=True)
 
 
 def stop(name):
-    return _public(_owned(name, 'stop'))
+    presets.PresetStore().show(name)
+    with _lock(name):
+        return _public(_owned(name, 'stop'))
+
+
+@contextmanager
+def _lock(name):
+    lock = _directory() / (_name(name) + '.lock')
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield stream
 
 
 def run(name, *, restart=False, foreground=False):
-    lock = _directory() / (_name(name) + ".lock")
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        return _run(name, restart=restart, foreground=foreground)
+    with _lock(name) as lock:
+        return _run(name, restart=restart, foreground=foreground, lock=lock)
 
 
-def _run(name, *, restart=False, foreground=False):
+def _ready(data, config):
+    from urllib.parse import urlsplit
+    endpoint = urlsplit(data.get('api_url') or '')
+    if (data.get('state') != 'ready' or endpoint.scheme != 'http' or
+            not endpoint.hostname or not endpoint.port or
+            not (data.get('generation_ready') is True or
+                 config.get('lazy_load') is True and data.get('readiness_state') == 'unloaded')):
+        raise RuntimeError('serving instance has no ready endpoint; inspect status and logs')
+    result = _live(_public(data))
+    if result.get('loaded') is None:
+        raise RuntimeError('serving endpoint is unavailable; inspect status and logs')
+    return result
+
+
+def _live(data):
+    if data.get('state') == 'ready':
+        from urllib.parse import urlsplit
+        try:
+            live = _external(urlsplit(data.get('api_url', '')).port, '/health')
+            data['loaded'] = live['loaded']
+        except (ValueError, RuntimeError):
+            data['loaded'] = None
+        data['launch_readiness_state'] = data.get('readiness_state')
+    return data
+
+
+def _run(name, *, restart=False, foreground=False, lock=None):
     profile = _name(name)
     config = presets.resolve(presets.PresetStore().show(name), models.installed())
     root = _directory()
     path = root / 'configs' / (profile + '.json')
     current = _owned(name)
     running = current.get('state') not in ('stopped', 'stale', 'failed')
-    same = path.exists() and json.loads(path.read_text()) == config
+    uncertain = path.with_suffix('.uncertain')
+    same = not uncertain.exists() and path.exists() and json.loads(path.read_text()) == config
+    if running and foreground:
+        raise RuntimeError('foreground launch conflicts with an existing serving instance; stop it first')
     if running and not restart:
         if not same:
             raise RuntimeError('effective settings changed; explicit restart required')
         if current.get('state') != 'ready':
             raise RuntimeError('serving instance is not ready')
-        return dict(_public(current), reused=True)
+        return dict(_ready(current, config), reused=True)
     port = config.get('port', 8095)
     old = json.loads(path.read_text()) if path.exists() else {}
     with socket.socket() as sock:
@@ -155,11 +195,20 @@ def _run(name, *, restart=False, foreground=False):
             _native('profile', 'create', profile, '--from-config', str(path), '--output', 'json')
         if running:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            return _public(_native('runtime', 'restart', '--profile', profile, '--allow-source-migration', '--if-source-sha256', digest, '--output', 'json'))
+            pins = [arg for key in ('owner_id', 'instance_id') if current.get(key)
+                    for arg in ('--if-' + key.replace('_', '-'), current[key])]
+            result = _native('runtime', 'restart', '--profile', profile, '--allow-source-migration', '--allow-source-switch', '--if-source-sha256', digest, *pins, '--output', 'json')
+            ready = _ready(result, config)
+            uncertain.unlink(missing_ok=True)
+            return ready
         if foreground:
+            fcntl.flock(lock, fcntl.LOCK_UN)
             return _native('serve', '--profile', profile, foreground=True)
-        return _public(_owned(name, 'start'))
+        ready = _ready(_owned(name, 'start'), config)
+        uncertain.unlink(missing_ok=True)
+        return ready
     except Exception:
+        uncertain.touch(mode=0o600)
         if old:
             path.write_text(json.dumps(old))
         else:

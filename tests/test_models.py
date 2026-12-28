@@ -125,3 +125,16 @@ class ModelsCLI(unittest.TestCase):
         result = self.cli('--json', 'native', 'status')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('port unavailable', json.loads(result.stdout)['error'])
+
+    def test_native_interactive_inherits_streams(self):
+        import subprocess, sys
+        (self.terminal / 'strata.py').write_text('import sys\nprint("answer=" + input())\nprint("note", file=sys.stderr)\n')
+        result = subprocess.run([sys.executable, '-m', 'polystrata_tui', 'native', '--', 'tune'], env=self.env, input='hello\n', capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'answer=hello\n')
+        self.assertEqual(result.stderr, 'note\n')
+
+    def test_json_foreground_rejected_before_launch(self):
+        result = self.cli('--json', 'run', 'missing', '--foreground')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('foreground', json.loads(result.stdout)['error'])
