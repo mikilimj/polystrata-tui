@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polystrata-tui"
+version = "0.1.0"
+description = "Terminal control panel and scripted CLI for PolyStrata"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+polystrata-tui = "polystrata_tui.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["polystrata_tui*"]
