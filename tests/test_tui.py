@@ -15,6 +15,9 @@ class Screen:
     def addnstr(self, y, x, text, n, *attrs): self.lines.append(text[:n])
     def refresh(self): self.frames.append('\n'.join(self.lines))
     def timeout(self, value): pass
+    def get_wch(self):
+        key = next(self.keys)
+        return chr(key) if isinstance(key, int) and key < 256 else key
     def getch(self):
         import time
         time.sleep(0.002)
@@ -22,6 +25,41 @@ class Screen:
 
 
 class PanelTests(unittest.TestCase):
+    def test_narrow_prompt_scroll_has_no_gaps_and_unicode_edits(self):
+        screen = Screen([tui.curses.KEY_NPAGE, tui.curses.KEY_NPAGE,
+                         'ż', 'ó', tui.curses.KEY_LEFT, tui.curses.KEY_BACKSPACE,
+                         'ł', 10], (16, 54))
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        panel.details = [f'Setting {i}' for i in range(12)]
+        self.assertEqual(panel.prompt('Setting key'), 'żł')
+        shown = '\n'.join(screen.frames)
+        for i in range(9):
+            self.assertIn(f'Setting {i}', shown)
+        panel.draw()
+        self.assertIn('d Download', screen.frames[-1])
+        self.assertIn('v metrics', screen.frames[-1])
+
+    def test_navigation_resets_scroll_and_small_screen_blocks_actions(self):
+        screen = Screen([], (16, 54))
+        calls = []
+        panel = tui.Panel(screen, command=lambda *args: calls.append(args) or ({'models': {}} if args[0] == 'models' else []))
+        self.addCleanup(panel.pool.shutdown)
+        panel.names = ['one', 'two']
+        for key in (tui.curses.KEY_DOWN, ord('?'), ord('v'), ord('p')):
+            panel.offset = 99
+            panel.handle(key)
+            self.assertEqual(panel.offset, 0)
+        screen.size = (8, 30)
+        panel.message = 'Existing result'
+        panel.error = True
+        panel.handle(ord('r'))
+        panel.draw()
+        self.assertEqual(panel.message, 'Existing result')
+        self.assertTrue(panel.error)
+        self.assertIn('Existing result', screen.frames[-1])
+        self.assertFalse(any(args[0] in ('run', 'stop', 'restart') for args in calls))
+
     def test_fresh_install_explains_explicit_launch(self):
         screen = Screen([ord('q')])
         def cli(*args):

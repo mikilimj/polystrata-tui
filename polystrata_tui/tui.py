@@ -51,6 +51,7 @@ class Panel:
         self.message = 'Ready'
         self.error = False
         self.offset = 0
+        self.prompt_rows = 0
         self.future = None
         self.next_refresh = 0
         self.pool = ThreadPoolExecutor(max_workers=2)
@@ -81,18 +82,35 @@ class Panel:
             except curses.error:
                 pass
 
+    def usable(self):
+        height, width = self.screen.getmaxyx()
+        return height >= 14 and width >= 46
+
+    def page_size(self):
+        return max(1, self.screen.getmaxyx()[0] - 11 - self.prompt_rows)
+
+    def scroll(self, key):
+        self.offset = max(0, min(max(0, len(self.details) - self.page_size()),
+                                self.offset + (self.page_size() if key == curses.KEY_NPAGE else -self.page_size())))
+
     def draw(self):
         self.screen.erase()
         height, width = self.screen.getmaxyx()
         self.line(0, ' POLYSTRATA  /  Terminal control panel', curses.A_BOLD)
-        if height < 12 or width < 46:
-            self.line(1, 'Resize to 46 x 12 for all controls; q quits.')
+        if not self.usable():
+            self.line(1, 'Resize to 46 x 14; q quits.')
             self.line(2, self.message)
             self.screen.refresh()
             return
-        self.line(1, '↑↓ select  n preset  e settings  a advanced  i Import  d Download')
-        self.line(2, 'r run  s stop  R restart  o port  p presets  v status/metrics/logs')
-        self.line(3, 'x native commands  PgUp/PgDn scroll  ? help  q quit')
+        if width < 76:
+            self.line(1, '↑↓/jk select  n new  e edit  a advanced')
+            self.line(2, 'i Import  d Download  v metrics/logs/status')
+            self.line(3, 'r/s/R run/stop/restart o port p presets x native')
+            self.line(4, 'PgUp/PgDn scroll  ? help  q quit')
+        else:
+            self.line(1, '↑↓ select  n preset  e settings  a advanced  i Import  d Download')
+            self.line(2, 'r run  s stop  R restart  o port  p presets  v status/metrics/logs')
+            self.line(3, 'x native commands  PgUp/PgDn scroll  ? help  q quit')
         if self.port:
             self.line(5, f'EXTERNAL :{self.port}  • read-only monitoring', curses.A_REVERSE)
         elif self.names:
@@ -101,7 +119,7 @@ class Panel:
             self.line(5, 'WELCOME • i Import local GGUF / d Download supported model', curses.A_BOLD)
         self.line(6, f'{len(self.models)} installed models • setup never starts a server • n creates a preset')
         self.line(7, self.view.upper() + ('  [working…]' if self.future else '  [refresh every 3s]'), curses.A_BOLD)
-        for row, text in enumerate(self.details[self.offset:self.offset + max(0, height - 11)], 8):
+        for row, text in enumerate(self.details[self.offset:self.offset + self.page_size()], 8):
             self.line(row, text)
         self.line(height - 2, ('ERROR: ' if self.error else '') + self.message,
                   curses.A_BOLD if self.error else 0)
@@ -111,17 +129,27 @@ class Panel:
     def prompt(self, label):
         value = ''
         self.screen.timeout(-1)
+        self.offset = 0
         try:
             while True:
                 height, width = self.screen.getmaxyx()
                 rows = textwrap.wrap(label, max(1, width - 1))[-max(1, height - 3):]
+                self.prompt_rows = len(rows)
+                self.draw()
+                if not self.usable():
+                    key = self.screen.get_wch()
+                    if key in (27, '\x1b'):
+                        return None
+                    continue
                 for row, text in enumerate(rows, height - 2 - len(rows)):
                     self.line(row, text.ljust(width - 1))
                 self.line(height - 2, ('> ' + value[-max(1, width - 4):]).ljust(width - 1))
                 self.screen.refresh()
-                key = self.screen.getch()
+                key = self.screen.get_wch()
+                if isinstance(key, str) and key in ('\n', '\r', '\x1b', '\x08', '\x7f'):
+                    key = ord(key)
                 if key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
-                    self.offset = max(0, min(max(0, len(self.details) - 1), self.offset + (8 if key == curses.KEY_NPAGE else -8)))
+                    self.scroll(key)
                     self.draw()
                     continue
                 if key == 27:
@@ -130,9 +158,10 @@ class Panel:
                     return value
                 if key in (8, 127, curses.KEY_BACKSPACE):
                     value = value[:-1]
-                elif 32 <= key <= 0x10ffff and chr(key).isprintable():
-                    value += chr(key)
+                elif isinstance(key, str) and key.isprintable():
+                    value += key
         finally:
+            self.prompt_rows = 0
             self.screen.timeout(100)
 
     def confirm(self, label):
@@ -153,6 +182,7 @@ class Panel:
         self.request_target = (self.port, self.names[self.index] if self.names else None, self.view)
 
     def create(self):
+        self.offset = 0
         self.details = ['Installed models:'] + list(self.models)
         self.draw()
         model = self.prompt('Installed model ID')
@@ -203,6 +233,8 @@ class Panel:
         self.next_refresh = 0
 
     def handle(self, key):
+        if not self.usable():
+            return
         self.error = False
         if key in (curses.KEY_UP, ord('k'), curses.KEY_DOWN, ord('j')):
             step = -1 if key in (curses.KEY_UP, ord('k')) else 1
@@ -210,7 +242,7 @@ class Panel:
             self.port, self.details, self.offset = None, [], 0
             self.next_refresh = 0
         elif key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
-            self.offset = max(0, min(max(0, len(self.details) - 1), self.offset + (8 if key == curses.KEY_NPAGE else -8)))
+            self.scroll(key)
         elif key == ord('n'):
             self.create()
         elif key in (ord('e'), ord('a')):
@@ -241,6 +273,7 @@ class Panel:
                 self.port, self.view, self.details, self.offset = port, 'status', [], 0
                 self.next_refresh = 0
         elif key == ord('p'):
+            self.offset, self.details = 0, []
             self.port = None
             self.reload()
             self.next_refresh = 0
@@ -249,6 +282,7 @@ class Panel:
             self.view = views[(views.index(self.view) + 1) % len(views)] if self.view in views else 'status'
             self.offset, self.next_refresh = 0, 0
         elif key == ord('x'):
+            self.offset = 0
             self.details = ['Native commands: bench, tune, update, connect (client integrations).',
                             'Enter command --help to inspect native options. Commands may change installation.',
                             'Interactive commands need a separate terminal: polystrata-tui native -- COMMAND']
@@ -257,6 +291,7 @@ class Panel:
             if value and self.confirm('Execute native command'):
                 self.submit(['native', '--', *shlex.split(value)])
         elif key == ord('?'):
+            self.offset = 0
             self.details = ['GETTING STARTED', '1. i imports local GGUF; d downloads a supported model.',
                             '2. n creates a named preset from an installed model.',
                             '3. e edits common settings; a searches advanced settings and raw_flags.',
