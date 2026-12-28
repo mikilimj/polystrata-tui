@@ -57,7 +57,7 @@ def _owned(name, action='status'):
     return _native('runtime', action, '--profile', _name(name), '--output', 'json')
 
 
-def _external(port, endpoint, *, url=None):
+def _external(port, endpoint, *, url=None, key=None):
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError('port must be between 1 and 65535')
     url = url or f'http://127.0.0.1:{port}'
@@ -67,7 +67,10 @@ def _external(port, endpoint, *, url=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     def fetch(route):
         try:
-            with opener.open(url + route, timeout=3) as response:
+            request = urllib.request.Request(url + route)
+            if key is not None:
+                request.add_header('Authorization', 'Bearer ' + key)
+            with opener.open(request, timeout=3) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
             if len(raw) > 2 * 1024 * 1024:
                 raise ValueError('oversized response')
@@ -144,14 +147,8 @@ def _ready(data, config):
 
 def _live(data):
     if data.get('state') == 'ready':
-        from urllib.parse import urlsplit
         try:
-            endpoint = urlsplit(data.get('api_url', ''))
-            import ipaddress
-            if (endpoint.scheme != 'http' or endpoint.username or endpoint.password or
-                    endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment or
-                    not ipaddress.ip_address(endpoint.hostname).is_loopback):
-                raise ValueError('not a managed loopback endpoint')
+            endpoint = _managed_endpoint(data)
             live = _external(endpoint.port, '/health', url=data['api_url'].rstrip('/'))
             data['loaded'] = live['loaded']
             if data['loaded'] is not None:
@@ -224,23 +221,45 @@ def restart(name):
     return run(name, restart=True)
 
 
-def metrics(name=None, *, port=None):
-    if port is None:
-        current = _owned(name)
-        from urllib.parse import urlsplit
-        endpoint = urlsplit(current.get('api_url', ''))
-        import ipaddress
-        if (current.get('state') != 'ready' or endpoint.scheme != 'http' or
+def _managed_endpoint(data):
+    from urllib.parse import urlsplit
+    import ipaddress
+    try:
+        endpoint = urlsplit(data.get('api_url') or '')
+        if (data.get('state') != 'ready' or endpoint.scheme != 'http' or
                 endpoint.username or endpoint.password or endpoint.path not in ('', '/') or
-                endpoint.query or endpoint.fragment or
+                endpoint.query or endpoint.fragment or not endpoint.port or
                 not ipaddress.ip_address(endpoint.hostname).is_loopback):
-            raise RuntimeError('server has no verified local endpoint')
-        port = endpoint.port
-        if port is None:
-            raise RuntimeError('server has no active endpoint')
-    result = _external(port, '/metrics', url=current['api_url'].rstrip('/') if name is not None else None)
-    if name is not None:
-        result.update(ownership='managed', lifecycle_authority=True)
+            raise ValueError
+    except (ValueError, TypeError):
+        raise RuntimeError('server has no verified local endpoint') from None
+    return endpoint
+
+
+def metrics(name=None, *, port=None):
+    if port is not None:
+        return _external(port, '/metrics')
+    current = _owned(name)
+    endpoint = _managed_endpoint(current)
+    try:
+        path = _directory() / 'configs' / (_name(name) + '.json')
+        config = json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+        raw = os.environ.get('STRATA_API_KEY') or config.get('api_key', '')
+        if isinstance(raw, str) and raw.strip().lower() == 'none':
+            keys = []
+        elif isinstance(raw, list):
+            keys = [str(k).strip() for k in raw]
+            if not keys or any(not k for k in keys):
+                raise ValueError
+        else:
+            keys = [k.strip() for k in str(raw or '').split(',') if k.strip()]
+        key = keys[0] if keys else None
+        if key and any(ord(c) < 32 or ord(c) > 255 for c in key):
+            raise ValueError
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise RuntimeError('managed server credential unavailable or invalid') from None
+    result = _external(endpoint.port, '/metrics', url=current['api_url'].rstrip('/'), key=key)
+    result.update(ownership='managed', lifecycle_authority=True)
     return result
 
 

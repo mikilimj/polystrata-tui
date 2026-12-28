@@ -87,3 +87,72 @@ print(json.dumps({'ok': True, 'state': 'ready' if p.exists() else 'stopped', 'ap
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_cli_managed_metrics_credentials_stay_private(self):
+        import http.server
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+        import threading
+        requests = []
+        redirect = False
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                auth = self.headers.get('Authorization')
+                requests.append((self.path, auth))
+                if redirect:
+                    self.send_response(302)
+                    self.send_header('Location', '/credential-target')
+                    self.end_headers()
+                    return
+                self.send_response(200 if auth == 'Bearer PRIVATE' else 401)
+                self.end_headers()
+                self.wfile.write(b'{"service":"strata","loaded":true,"totals":{"completed":7}}')
+            def log_message(self, *args): pass
+        with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as folder:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            self.addCleanup(thread.join)
+            self.addCleanup(server.shutdown)
+            home = Path(folder)
+            terminal = home / 'PolyStrata/terminal'
+            terminal.mkdir(parents=True)
+            script = terminal / 'strata.py'
+            script.write_text('import json\nprint(json.dumps(' + repr({'ok': True, 'state': 'ready', 'api_url': f'http://127.0.0.1:{server.server_port}'}) + '))')
+            configs = home / 'state/polystrata-tui/configs'
+            configs.mkdir(parents=True, mode=0o700)
+            configs.parent.chmod(0o700)
+            config = configs / (runtime._name('test') + '.json')
+            env = dict(os.environ, HOME=folder, POLYSTRATA_HOME=str(home / 'PolyStrata'), XDG_STATE_HOME=str(home / 'state'), STRATA_API_KEY='', http_proxy='http://127.0.0.1:1', HTTP_PROXY='http://127.0.0.1:1', NO_PROXY='', no_proxy='')
+            def cli(*args):
+                result = subprocess.run([sys.executable, '-m', 'polystrata_tui', 'metrics', *args, '--json'], env=env, capture_output=True, text=True)
+                self.assertNotIn('PRIVATE', result.stdout + result.stderr)
+                return result
+            for key in (' PRIVATE ,second', ['PRIVATE', 'second']):
+                config.write_text(json.dumps({'api_key': key}))
+                result = cli('test')
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads(result.stdout)['totals']['completed'], 7)
+            env['STRATA_API_KEY'] = 'PRIVATE,second'
+            config.write_text('{"api_key":"wrong"}')
+            self.assertEqual(cli('test').returncode, 0)
+            requests.clear()
+            self.assertEqual(cli('--port', str(server.server_port)).returncode, 1)
+            self.assertEqual(requests, [('/v1/status', None)])
+            env['STRATA_API_KEY'] = 'none'
+            requests.clear()
+            self.assertEqual(cli('test').returncode, 1)
+            self.assertEqual(requests, [('/v1/status', None)])
+            env['STRATA_API_KEY'] = 'PRIVATE'
+            redirect = True
+            requests.clear()
+            self.assertEqual(cli('test').returncode, 1)
+            self.assertEqual(requests, [('/v1/status', 'Bearer PRIVATE')])
+            for url in ('http://192.0.2.1:1234', 'http://PRIVATE@127.0.0.1:1234', 'http://127.0.0.1:1234/path'):
+                script.write_text('import json\nprint(json.dumps(' + repr({'ok': True, 'state': 'ready', 'api_url': url}) + '))')
+                requests.clear()
+                self.assertEqual(cli('test').returncode, 1)
+                self.assertEqual(requests, [])
