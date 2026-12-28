@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, models
+from . import __version__, models, presets
 
 
 class Parser(argparse.ArgumentParser):
@@ -23,6 +23,7 @@ def main(argv=None) -> int:
     parser.add_argument('--json', action='store_true', help='emit JSON (accepted at any command depth)')
     commands = parser.add_subparsers(dest='command', required=True)
     models.add_commands(commands)
+    presets.add_commands(commands)
     native = commands.add_parser('native', help='explicitly run a native strata command; use -- before its arguments')
     native.add_argument('arguments', nargs=argparse.REMAINDER)
     native.set_defaults(handler=lambda args: models.native(args.arguments))

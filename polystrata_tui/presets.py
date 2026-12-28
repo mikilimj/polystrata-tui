@@ -238,6 +238,23 @@ def _installed(args):
     return mapping
 
 
+def _public_effective(config):
+    # Native configs may contain credentials and arbitrary private metadata.
+    # Expose only settings understood by this interface; argv is redacted
+    # entirely when a credential-bearing flag occurs.
+    def sensitive(value):
+        value = value.lower().replace('-', '_')
+        return any(word in value for word in ('key', 'token', 'secret', 'password', 'credential', 'authorization'))
+
+    result = {key: copy.deepcopy(value) for key, value in config.items()
+              if key in SETTINGS or key == 'sampling'}
+    for key in ('args', 'user_args'):
+        argv = config.get(key, [])
+        result[key] = (['[REDACTED]'] if any(sensitive(t.split('=', 1)[0])
+                       for t in argv if t.startswith('--')) else argv)
+    return result
+
+
 def _handle(args):
     store = PresetStore(getattr(args, 'presets_dir', None))
     action = args.preset_action
@@ -247,7 +264,7 @@ def _handle(args):
         return settings(args.search)
     if action == 'show':
         preset = store.show(args.name)
-        return resolve(preset, _installed(args)) if args.effective else preset
+        return _public_effective(resolve(preset, _installed(args))) if args.effective else preset
     overrides = {}
     for assignment in args.set_values:
         key, sep, value = assignment.partition('=')
