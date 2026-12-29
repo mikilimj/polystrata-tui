@@ -1,5 +1,7 @@
 """Terminal behavior at the screen and CLI subprocess boundaries."""
 import unittest
+import unicodedata
+from pathlib import Path
 from unittest.mock import patch
 from polystrata_tui import tui
 
@@ -10,10 +12,25 @@ class Screen:
         self.size = size
         self.frames = []
         self.lines = []
+        self.writes = []
     def getmaxyx(self): return self.size
-    def erase(self): self.lines = []
-    def addnstr(self, y, x, text, n, *attrs): self.lines.append(text[:n])
-    def refresh(self): self.frames.append('\n'.join(self.lines))
+    def erase(self):
+        self.lines = []
+        self.writes = []
+    def addnstr(self, y, x, text, n, *attrs):
+        self.lines.append(text[:n])
+        self.writes.append((y, x, text[:n], attrs))
+    def refresh(self):
+        height, width = self.size
+        grid = [[' '] * width for _ in range(height)]
+        for y, x, text, _ in self.writes:
+            for char in text:
+                cells = 0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
+                if cells:
+                    assert 0 <= y < height and 0 <= x < width - cells + 1
+                    grid[y][x] = char
+                    x += cells
+        self.frames.append('\n'.join(''.join(row).rstrip() for row in grid))
     def timeout(self, value): pass
     def get_wch(self):
         key = next(self.keys)
@@ -25,6 +42,109 @@ class Screen:
 
 
 class PanelTests(unittest.TestCase):
+    def test_dashboard_frames_and_resize_preserve_selection(self):
+        screen = Screen([])
+        panel = tui.Panel(screen, command=lambda *args: self.fail('Rendering called the CLI'))
+        self.addCleanup(panel.pool.shutdown)
+        panel.names = ['daily', 'coding', 'research']
+        panel.models = {'demo': '/fake'}
+        panel.index = 1
+        panel.details = ['state: ready', 'endpoint: http://127.0.0.1:9000', 'model_loaded: True']
+        for size, fixture in [((24, 100), 'dashboard-wide.txt'), ((16, 54), 'dashboard-narrow.txt')]:
+            screen.size = size
+            panel.draw()
+            self.assertEqual(screen.frames[-1] + '\n',
+                             (Path(__file__).parent / 'fixtures' / fixture).read_text())
+            self.assertTrue(any('q quit' in text for _, _, text, _ in screen.writes))
+        screen.size = (5, 24)
+        panel.draw()
+        self.assertIn('Resize', screen.frames[-1])
+        screen.size = (24, 100)
+        panel.draw()
+        self.assertIn('> coding', screen.frames[-1])
+        self.assertEqual(panel.index, 1)
+
+    def test_installed_models_empty_state_goes_straight_to_presets(self):
+        screen = Screen([], (14, 46))
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        panel.models = {'demo': '/fake'}
+        panel.draw()
+        self.assertIn('Create your first preset', screen.frames[-1])
+        self.assertIn('n Create a preset', screen.frames[-1])
+        self.assertIn('1 model', screen.frames[-1])
+        self.assertIn('q quit', screen.frames[-1])
+
+    def test_preset_list_scrolls_and_external_footer_is_read_only(self):
+        screen = Screen([], (14, 90))
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        panel.names = [f'preset-{i}' for i in range(40)]
+        panel.index = 39
+        panel.draw()
+        self.assertIn('> preset-39', screen.frames[-1])
+        self.assertNotIn('preset-0', screen.frames[-1])
+        selected = [write for write in screen.writes if '> preset-39' in write[2]]
+        self.assertEqual(selected[0][3], (tui.curses.A_REVERSE,))
+        panel.port = 8080
+        panel.draw()
+        self.assertIn('EXTERNAL :8080 / read-only', screen.frames[-1])
+        self.assertIn('o change port  p presets', screen.frames[-1])
+        self.assertNotIn('r run', screen.frames[-1])
+        self.assertNotIn('> preset-39', screen.frames[-1])
+        self.assertIn('v status/metrics', screen.frames[-1])
+        self.assertNotIn('logs', screen.frames[-1])
+        panel.handle(ord('v'))
+        self.assertEqual(panel.view, 'metrics')
+        panel.handle(ord('v'))
+        self.assertEqual(panel.view, 'status')
+
+    def test_unicode_cell_clipping_and_control_sanitizing(self):
+        for text, width, expected in [
+            ('中文 demo', 5, '中文…'), ('e\u0301 abc', 3, 'e\u0301 …'),
+            ('👨‍💻 dev', 4, '👨‍💻 …'), ('🇮🇶 flag', 4, '🇮🇶 …'),
+            ('👍🏽 okay', 4, '👍🏽 …'), ('Hello مرحبا', 11, 'Hello مرحبا'),
+            ('مرحبا', 4, 'مرح…'), ('unsafe\x1b[31m', 50, 'unsafe [31m')]:
+            with self.subTest(text=text):
+                self.assertEqual(tui.fit_text(text, width), expected)
+        self.assertEqual(tui.fit_text('prefix 中文', 5, tail=True), '…中文')
+        self.assertEqual(tui.fit_text('abc', 0), '')
+
+    def test_prompt_labels_keep_every_character_at_narrow_cell_width(self):
+        for label in ('x' * 45, 'Import ' + '中文' * 16 + ' model'):
+            with self.subTest(label=label):
+                screen = Screen([27], (16, 46))
+                panel = tui.Panel(screen)
+                self.addCleanup(panel.pool.shutdown)
+                self.assertIsNone(panel.prompt(label))
+                shown = [text for y, _, text, attrs in screen.writes
+                         if y >= 11 and attrs == (tui.curses.A_BOLD,)]
+                self.assertEqual(''.join(''.join(shown).split()), ''.join(label.split()))
+                self.assertNotIn('…', ''.join(shown))
+
+    def test_wide_prompt_input_is_clipped_once_without_padding(self):
+        for width in (46, 90):
+            with self.subTest(width=width):
+                value = '中' * (width // 2)
+                screen = Screen([*value, 10], (16, width))
+                panel = tui.Panel(screen)
+                self.addCleanup(panel.pool.shutdown)
+                self.assertEqual(panel.prompt('Local GGUF path'), value)
+                inputs = [text for y, _, text, attrs in screen.writes
+                          if y == 14 and attrs == (tui.curses.A_REVERSE,)]
+                self.assertEqual(inputs, ['> ' + tui.fit_text(value, width - 4, tail=True)])
+
+    def test_confirmation_instructions_are_complete_at_minimum_width(self):
+        screen = Screen([*'yes', 10], (14, 46))
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        label = 'Prepare model without starting server'
+        self.assertTrue(panel.confirm(label))
+        shown = [text for y, _, text, attrs in screen.writes
+                 if y >= 9 and attrs == (tui.curses.A_BOLD,)]
+        self.assertEqual(' '.join(shown), label + ' [type yes; Esc cancels]')
+        self.assertNotIn('…', ''.join(shown))
+
     def test_narrow_prompt_scroll_has_no_gaps_and_unicode_edits(self):
         screen = Screen([tui.curses.KEY_NPAGE, tui.curses.KEY_NPAGE,
                          'ż', 'ó', tui.curses.KEY_LEFT, tui.curses.KEY_BACKSPACE,
@@ -38,7 +158,7 @@ class PanelTests(unittest.TestCase):
             self.assertIn(f'Setting {i}', shown)
         panel.draw()
         self.assertIn('d Download', screen.frames[-1])
-        self.assertIn('v metrics', screen.frames[-1])
+        self.assertIn('v view', screen.frames[-1])
 
     def test_navigation_resets_scroll_and_small_screen_blocks_actions(self):
         screen = Screen([], (16, 54))

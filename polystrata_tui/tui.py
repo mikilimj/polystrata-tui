@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
-import textwrap
+import unicodedata
 
 from . import presets
 
@@ -38,6 +38,68 @@ def readable(value, prefix=''):
         for line in str(value).splitlines() or ['—']:
             lines.append(prefix + line)
     return lines
+
+
+def text_cells(text):
+    """Yield sanitized common terminal clusters and their cell widths."""
+    # shortcut: common terminal clusters; use a grapheme library for full Unicode editing.
+    clusters = []
+    for char in str(text):
+        if not char.isprintable() and char not in ('\u200c', '\u200d'):
+            char = ' '
+        follows = (unicodedata.category(char).startswith('M') or char in ('\u200c', '\u200d')
+                   or '\U0001f3fb' <= char <= '\U0001f3ff')
+        flag = '\U0001f1e6' <= char <= '\U0001f1ff'
+        if clusters and (follows or clusters[-1].endswith('\u200d')
+                         or (flag and len(clusters[-1]) == 1
+                             and '\U0001f1e6' <= clusters[-1] <= '\U0001f1ff')):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    for cluster in clusters:
+        sizes = [2 if unicodedata.east_asian_width(c) in ('W', 'F') else 1
+                 for c in cluster if not unicodedata.category(c).startswith('M') and c not in ('\u200c', '\u200d')]
+        joined = '\u200d' in cluster or any('\U0001f3fb' <= c <= '\U0001f3ff' for c in cluster)
+        size = max(sizes, default=0) if joined else sum(sizes)
+        if '\ufe0f' in cluster or all('\U0001f1e6' <= c <= '\U0001f1ff' for c in cluster):
+            size = 2
+        yield cluster, size
+
+
+def fit_text(text, width, tail=False):
+    """Clip terminal text by cells, keeping common combining/emoji clusters intact."""
+    if width <= 0:
+        return ''
+    parts = list(text_cells(text))
+    if sum(size for _, size in parts) <= width:
+        return ''.join(cluster for cluster, _ in parts)
+    result, used = [], 0
+    for cluster, size in reversed(parts) if tail else parts:
+        if used + size > width - 1:
+            break
+        result.append(cluster)
+        used += size
+    return '…' + ''.join(reversed(result)) if tail else ''.join(result) + '…'
+
+
+def wrap_text(text, width):
+    """Word-wrap labels within drawable cells without dropping long words."""
+    rows, line, used = [], [], 0
+    for cluster, size in text_cells(text):
+        if line and used + size > width:
+            split = next((i for i in range(len(line) - 1, 0, -1)
+                          if line[i][0].isspace()), len(line))
+            rows.append(''.join(char for char, _ in line[:split]))
+            line = line[split:]
+            while line and line[0][0].isspace():
+                line.pop(0)
+            used = sum(cells for _, cells in line)
+        if line or not cluster.isspace():
+            line.append((cluster, size))
+            used += size
+    if line:
+        rows.append(''.join(char for char, _ in line))
+    return rows
 
 
 class Panel:
@@ -72,13 +134,13 @@ class Panel:
     def target(self):
         return ('--port', str(self.port)) if self.port else (self.selected(),)
 
-    def line(self, row, text, attr=0):
-        height, width = self.screen.getmaxyx()
-        if 0 <= row < height and width > 1:
-            # Native logs and names must never inject terminal controls.
-            text = ''.join(c if c.isprintable() else ' ' for c in str(text))
+    def line(self, row, text, attr=0, col=1, width=None):
+        height, columns = self.screen.getmaxyx()
+        width = min(columns - col - 1, width if width is not None else columns)
+        if 0 <= row < height and width > 0:
             try:
-                self.screen.addnstr(row, 0, text, width - 1, attr)
+                text = fit_text(text, width)
+                self.screen.addnstr(row, col, text, len(text), attr)
             except curses.error:
                 pass
 
@@ -96,34 +158,66 @@ class Panel:
     def draw(self):
         self.screen.erase()
         height, width = self.screen.getmaxyx()
-        self.line(0, ' POLYSTRATA  /  Terminal control panel', curses.A_BOLD)
+        self.line(0, 'POLYSTRATA  /  Control panel', curses.A_BOLD)
         if not self.usable():
             self.line(1, 'Resize to 46 x 14; q quits.')
             self.line(2, self.message)
             self.screen.refresh()
             return
-        if width < 76:
-            self.line(1, '↑↓/jk select  n new  e edit  a advanced')
-            self.line(2, 'i Import  d Download  v metrics/logs/status')
-            self.line(3, 'r/s/R run/stop/restart o port p presets x native')
-            self.line(4, 'PgUp/PgDn scroll  ? help  q quit')
-        else:
-            self.line(1, '↑↓ select  n preset  e settings  a advanced  i Import  d Download')
-            self.line(2, 'r run  s stop  R restart  o port  p presets  v status/metrics/logs')
-            self.line(3, 'x native commands  PgUp/PgDn scroll  ? help  q quit')
+        model_label = 'model' if len(self.models) == 1 else 'models'
+        preset_label = 'preset' if len(self.names) == 1 else 'presets'
+        self.line(1, f'{len(self.names)} {preset_label} / {len(self.models)} {model_label} • setup never starts a server')
+        sidebar = width >= 90 and bool(self.names)
+        left = 30 if sidebar else 1
+        if sidebar:
+            self.line(3, f'PRESETS  {self.index + 1}/{len(self.names)}', curses.A_BOLD, width=25)
+            count = max(1, height - 8 - self.prompt_rows)
+            start = max(0, min(self.index - count + 1, len(self.names) - count))
+            for row, name in enumerate(self.names[start:start + count], 5):
+                active = name == self.names[self.index] and not self.port
+                self.line(row, ('> ' if active else '  ') + name,
+                          curses.A_REVERSE if active else 0, width=25)
         if self.port:
-            self.line(5, f'EXTERNAL :{self.port}  • read-only monitoring', curses.A_REVERSE)
+            target = f'EXTERNAL :{self.port} / read-only'
         elif self.names:
-            self.line(5, f'PRESET {self.index + 1}/{len(self.names)}  ▸ {self.selected()}', curses.A_REVERSE)
+            target = f'PRESET {self.index + 1}/{len(self.names)} / {self.selected()}'
         else:
-            self.line(5, 'WELCOME • i Import local GGUF / d Download supported model', curses.A_BOLD)
-        self.line(6, f'{len(self.models)} installed models • setup never starts a server • n creates a preset')
-        self.line(7, self.view.upper() + ('  [working…]' if self.future else '  [refresh every 3s]'), curses.A_BOLD)
-        for row, text in enumerate(self.details[self.offset:self.offset + self.page_size()], 8):
-            self.line(row, text)
-        self.line(height - 2, ('ERROR: ' if self.error else '') + self.message,
+            target = 'WELCOME / Create your first preset' if self.models else 'WELCOME / Set up your first model'
+        self.line(3, target, curses.A_BOLD, col=left)
+        progress = 'Working…' if self.future else 'Refresh every 3s'
+        self.line(4, f'[{self.view.upper()}]  v next view  /  {progress}', col=left)
+        self.offset = min(self.offset, max(0, len(self.details) - self.page_size()))
+        details = self.details
+        if not details:
+            if self.future:
+                details = ['Waiting for the current operation…']
+            elif self.names or self.port:
+                details = ['Waiting for the first readout…']
+            elif self.models:
+                details = ['1. n Create a preset from an installed model',
+                           '2. e Edit settings; a searches advanced settings',
+                           '3. r Run when ready; launch is always explicit']
+            else:
+                details = ['1. i Import local GGUF / d Download model',
+                           '2. n Create a preset from an installed model',
+                           '3. r Run when ready; launch is always explicit']
+        for row, text in enumerate(details[self.offset:self.offset + self.page_size()], 6):
+            self.line(row, text, col=left)
+        if self.details:
+            end = min(len(self.details), self.offset + self.page_size())
+            self.line(height - 5 - self.prompt_rows,
+                      f'{self.offset + 1}–{end} of {len(self.details)} lines / PgUp/PgDn scroll', col=left)
+        self.line(height - 3, ('ERROR: ' if self.error else '') + self.message,
                   curses.A_BOLD if self.error else 0)
-        self.line(height - 1, 'Inherited settings follow model setup; overrides apply on explicit restart.')
+        if self.prompt_rows:
+            self.line(height - 1, 'Enter submit  /  Esc cancel  /  PgUp/PgDn scroll')
+        else:
+            actions = ('o change port  p presets' if self.port else
+                       'r run  s stop  R restart' if self.names else 'i Import  d Download  n new preset')
+            self.line(height - 2, actions + ('  e settings  a advanced' if width >= 76 and self.names and not self.port else ''))
+            views = 'status/metrics' if self.port else 'metrics/logs/status'
+            self.line(height - 1, f'↑↓/jk select  v {views}  ? help  q quit' if width >= 76 else
+                      'j/k select  v view  ? help  q quit')
         self.screen.refresh()
 
     def prompt(self, label):
@@ -133,7 +227,7 @@ class Panel:
         try:
             while True:
                 height, width = self.screen.getmaxyx()
-                rows = textwrap.wrap(label, max(1, width - 1))[-max(1, height - 3):]
+                rows = wrap_text(label, max(1, width - 2))[-max(1, height - 3):]
                 self.prompt_rows = len(rows)
                 self.draw()
                 if not self.usable():
@@ -142,8 +236,8 @@ class Panel:
                         return None
                     continue
                 for row, text in enumerate(rows, height - 2 - len(rows)):
-                    self.line(row, text.ljust(width - 1))
-                self.line(height - 2, ('> ' + value[-max(1, width - 4):]).ljust(width - 1))
+                    self.line(row, text, curses.A_BOLD)
+                self.line(height - 2, '> ' + fit_text(value, width - 4, tail=True), curses.A_REVERSE)
                 self.screen.refresh()
                 key = self.screen.get_wch()
                 if isinstance(key, str) and key in ('\n', '\r', '\x1b', '\x08', '\x7f'):
@@ -299,6 +393,8 @@ class Panel:
                             '4. r explicitly launches; R explicitly restarts with changed settings.',
                             'v cycles live status, metrics and logs. o monitors external ports read-only.',
                             'p returns to presets; arrows select; PgUp/PgDn scroll; q quits.',
+                            'n new preset; e common settings; a advanced settings; x native commands.',
+                            'i Import; d Download; o external port; p return to presets.',
                             'Servers remain running when this panel closes.']
             self.next_refresh = time.monotonic() + 30
 

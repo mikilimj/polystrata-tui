@@ -1,0 +1,16 @@
+ POLYSTRATA  /  Control panel
+ 3 presets / 1 model • setup never starts a server
+
+ PRESET 2/3 / coding
+ [STATUS]  v next view  /  Refresh every 3s
+
+ state: ready
+ endpoint: http://127.0.0.1:9000
+ model_loaded: True
+
+
+ 1–3 of 3 lines / PgUp/PgDn scroll
+
+ Ready
+ r run  s stop  R restart
+ j/k select  v view  ? help  q quit

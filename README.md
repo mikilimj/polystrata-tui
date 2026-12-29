@@ -15,6 +15,48 @@ Alternatively, run it directly from the checkout with `python -m polystrata_tui`
 
 The TUI opens with no arguments. It guides you through model setup and offers preset and server controls, logs, and metrics. Installing or importing a model does not start a server. Launch one explicitly when you are ready.
 
+## Terminal panel
+
+The selected preset and current readout lead the screen; action keys stay in the footer.
+At 90 columns and wider, a scrolling preset list appears beside the readout. Narrower
+terminals show the selected preset above it. The selection survives resizing. Readouts
+show their visible line range; use PgUp/PgDn to see the rest.
+
+| Keys | Action |
+| --- | --- |
+| ↑/↓ or j/k | Select a preset |
+| n / e / a | New preset / common settings / searchable advanced settings |
+| i / d | Import local GGUF / download supported model |
+| r / s / R | Run / stop / restart, with explicit confirmation |
+| v | Cycle status, metrics, and logs (external ports: status and metrics) |
+| o / p | Monitor an external port read-only / return to presets |
+| PgUp / PgDn | Scroll readouts, help, or settings |
+| x / ? | Native commands / help |
+| Enter / Esc | Submit / cancel a prompt |
+| q | Close the panel; serving instances keep running |
+
+Before this layout, several shortcut rows preceded the selected preset and readout.
+The current [wide frame](tests/fixtures/dashboard-wide.txt) and
+[narrow frame](tests/fixtures/dashboard-narrow.txt) are captured with fake data and
+checked by the test suite.
+
+### Terminal compatibility and troubleshooting
+
+Use a Linux UTF-8 terminal with curses and at least **46 columns × 14 rows**.
+Below that size, resize the terminal or press q to leave. No mouse or color support
+is required: selection uses both a `>` marker and reverse video; errors have an
+`ERROR:` label. The panel uses monochrome attributes, including with `NO_COLOR`.
+`TERM=dumb` may lack the cursor controls needed by curses; use the noninteractive
+commands below if the panel cannot open or redraw properly. Piped invocation
+returns an actionable error instead of opening fullscreen.
+
+Common combining characters, CJK, emoji sequences, and long names are clipped by
+terminal cell width. Emoji widths and Arabic/RTL shaping ultimately depend on your
+terminal and font; the app preserves logical text and does not implement BiDi.
+For screen readers and automation, use the normal CLI with `--json`; curses screen
+reader support is limited. Prompts accept single-line input; multiline paste is
+not supported. If an interrupted terminal is left in an unusual state, run `reset`.
+
 ## Models and presets
 
 Use the TUI or these commands with the TUI closed. Native model installation may download files.
@@ -68,3 +110,16 @@ See the [release scope](docs/scope.md), [design decisions](docs/adr/), and [proj
 Press `?` for help. `e` opens common settings, `a` searches advanced settings, and PgUp/PgDn scroll settings and readouts.
 
 `native -- COMMAND` inherits terminal input and output for interactive tools. Add `--json` before `native` to capture its output in one JSON result. `run --foreground` stays attached to the terminal, requires the preset to be stopped, and cannot be combined with `--json`. The native server handles Ctrl+C and returns its own exit code.
+
+## Development and testing
+
+The package has no third-party runtime dependencies. Run from the checkout with
+`python -m polystrata_tui` and run the headless test suite with:
+
+```sh
+python -m unittest discover -s tests
+```
+
+Tests use temporary directories, fake native executables, and fake screens, including
+fixed normal/narrow frames, resizing, scrolling, Unicode clipping, and lifecycle
+confirmation. They do not require or modify a real PolyStrata installation.
