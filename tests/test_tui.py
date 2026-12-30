@@ -156,17 +156,6 @@ class PanelTests(unittest.TestCase):
                           if y == 14 and attrs == (tui.curses.A_REVERSE,)]
                 self.assertEqual(inputs, ['> ' + tui.fit_text(value, width - 4, tail=True)])
 
-    def test_confirmation_instructions_are_complete_at_minimum_width(self):
-        screen = Screen([*'yes', 10], (14, 46))
-        panel = tui.Panel(screen)
-        self.addCleanup(panel.pool.shutdown)
-        label = 'Prepare model without starting server'
-        self.assertTrue(panel.confirm(label))
-        shown = [text for y, _, text, attrs in screen.writes
-                 if y >= 9 and attrs == (tui.curses.A_BOLD,)]
-        self.assertEqual(' '.join(shown), label + ' [type yes; Esc cancels]')
-        self.assertNotIn('…', ''.join(shown))
-
     def test_narrow_prompt_scroll_has_no_gaps_and_unicode_edits(self):
         screen = Screen([tui.curses.KEY_NPAGE, tui.curses.KEY_NPAGE,
                          'ż', 'ó', tui.curses.KEY_LEFT, tui.curses.KEY_BACKSPACE,
@@ -276,17 +265,26 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(tui.main(), 1)
         self.assertIn('requires a TTY', error.getvalue())
 
-    def test_lifecycle_requires_explicit_confirmation(self):
-        screen = Screen([ord('r'), 27, ord('R'), *map(ord, 'yes'), 10, ord('q')])
-        calls = []
-        def cli(*args):
-            calls.append(args)
-            if args[0] == 'models': return {'models': {'demo': '/fake'}}
-            if args[0] == 'presets': return [{'name': 'daily'}]
-            return {'state': 'ready'}
-        self.assertEqual(tui.Panel(screen, command=cli).run(), 0)
-        self.assertNotIn(('run', 'daily'), calls)
-        self.assertIn(('restart', 'daily'), calls)
+    def test_action_bindings_submit_after_required_input(self):
+        cases = [
+            ('r', [], ['run', 'daily'], False),
+            ('s', [], ['stop', 'daily'], False),
+            ('R', [], ['restart', 'daily'], False),
+            ('i', [*'/tmp/model.gguf', 10], ['models', 'import', '/tmp/model.gguf'], True),
+            ('d', [*'qwen4', 10, *'demo', 10], ['models', 'install', '--family', 'qwen4', '--model', 'demo'], True),
+            ('x', [*'bench --help', 10], ['native', '--', 'bench', '--help'], False),
+        ]
+        for key, inputs, args, setup in cases:
+            with self.subTest(key=key):
+                panel = tui.Panel(Screen(inputs))
+                self.addCleanup(panel.pool.shutdown)
+                panel.names = ['daily']
+                with patch.object(panel, 'submit') as submit:
+                    panel.handle(ord(key))
+                    if setup:
+                        submit.assert_called_once_with(args, setup=True)
+                    else:
+                        submit.assert_called_once_with(args)
 
     def test_slow_background_refresh_does_not_block_restart(self):
         import threading
@@ -302,7 +300,7 @@ class PanelTests(unittest.TestCase):
             if args[0] == 'restart':
                 release.set()
                 return {'state': 'RESTARTED'}
-        screen = Screen([-1, ord('R'), *map(ord, 'yes'), 10, -1, -1, ord('q')])
+        screen = Screen([-1, ord('R'), -1, -1, ord('q')])
         try:
             self.assertEqual(tui.Panel(screen, command=cli).run(), 0)
             self.assertIn(('restart', 'daily'), calls)

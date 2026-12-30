@@ -280,9 +280,6 @@ class Panel:
             self.prompt_rows = 0
             self.screen.timeout(100)
 
-    def confirm(self, label):
-        return (self.prompt(label + ' [type yes; Esc cancels]') or '').lower() == 'yes'
-
     def submit(self, args, setup=False, monitor=False):
         if self.future:
             if self.monitor_pending and not monitor:
@@ -371,15 +368,13 @@ class Panel:
                 family = self.prompt('Family (example: qwen4; download may be tens of GB)')
                 model = self.prompt('Model ID (example: UD-IQ4_XS)') if family else None
                 args = ['models', 'install', '--family', family, '--model', model] if model else None
-            if args and self.confirm('Prepare model without starting server'):
+            if args:
                 self.submit(args, setup=True)
         elif key in (ord('r'), ord('s'), ord('R')):
             if self.port:
                 raise ValueError('External servers are read-only; use their original launcher.')
             action = {ord('r'): 'run', ord('s'): 'stop', ord('R'): 'restart'}[key]
-            name = self.selected()
-            if self.confirm(f'{action} {name}'):
-                self.submit([action, name])
+            self.submit([action, self.selected()])
         elif key == ord('o'):
             value = self.prompt('External server port (read-only)')
             if value:
@@ -404,7 +399,7 @@ class Panel:
                             'Interactive commands need a separate terminal: polystrata-tui native -- COMMAND']
             self.draw()
             value = self.prompt('Native command and arguments')
-            if value and self.confirm('Execute native command'):
+            if value:
                 self.submit(['native', '--', *shlex.split(value)])
         elif key == ord('?'):
             self.offset = 0

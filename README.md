@@ -27,7 +27,7 @@ show their visible line range; use PgUp/PgDn to see the rest.
 | ↑/↓ or j/k | Select a preset |
 | n / e / a | New preset / common settings / searchable advanced settings |
 | i / d | Import local GGUF / download supported model |
-| r / s / R | Run / stop / restart, with explicit confirmation |
+| r / s / R | Run / stop / restart |
 | v | Cycle status, metrics, and logs (external ports: status and metrics) |
 | o / p | Monitor an external port read-only / return to presets |
 | PgUp / PgDn | Scroll readouts, help, or settings |
@@ -123,5 +123,5 @@ python -m unittest discover -s tests
 ```
 
 Tests use temporary directories, fake native executables, and fake screens, including
-fixed normal/narrow frames, resizing, scrolling, Unicode clipping, and lifecycle
-confirmation. They do not require or modify a real PolyStrata installation.
+fixed normal/narrow frames, resizing, scrolling, Unicode clipping, and action
+bindings. They do not require or modify a real PolyStrata installation.
