@@ -282,7 +282,12 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(tui.Panel(screen).run(), 0)
                 self.assertEqual(tui.command('presets', 'show', 'daily')['overrides'], {})
                 wide = '\n'.join(screen.frames)
-                self.assertIn(['Setting', 'Value'], [line.split() for line in wide.splitlines()])
+                rows = [line.split() for line in wide.splitlines()]
+                self.assertIn(['Setting', 'Value'], rows)
+                self.assertIn(['host', '127.0.0.1'], rows)
+                self.assertIn(['lazy_load', 'False'], rows)
+                self.assertIn(['kv', 'Engine', 'default'], rows)
+                self.assertIn(['engine_silence_s', '300', 's'], rows)
                 self.assertIn('8,192 tokens', wide)
                 self.assertIn(['>', 'port', '9100', '*'], [line.split() for line in wide.splitlines()])
                 self.assertIn(['>', 'port', '9000'], [line.split() for line in wide.splitlines()])

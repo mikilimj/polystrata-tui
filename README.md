@@ -41,7 +41,8 @@ Preset settings use the units expected by PolyStrata, such as MiB for memory res
 
 The settings grid shows each setting and its value. Values come from the
 installed model unless the preset overrides them, in which case they have a
-`*`. A dash means the model leaves the setting unspecified. Use ↑/↓ or j/k to
+`*`. If the model leaves a setting unset, the grid shows PolyStrata's default
+or labels it as runtime-dependent. Use ↑/↓ or j/k to
 select a row, Enter to edit, Del to restore inheritance, and / to filter by
 setting name. Ctrl+U clears the edit field and Esc returns to the dashboard.
 Raw flags take precedence over matching preset settings.

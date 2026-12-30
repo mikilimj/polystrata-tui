@@ -27,6 +27,36 @@ def command(*args):
 
 
 BYTE_FIELDS = {'gpu_mem_used', 'gpu_mem_total', 'ram_used', 'ram_total', 'swap_used', 'swap_total'}
+# Display fallbacks from PolyStrata's serve defaults. Never write these into a preset.
+SETTING_DEFAULTS = {
+    'host': '127.0.0.1',
+    'lazy_load': False,
+    'anthropic_thinking': 'model',
+    'api_monitor': False,
+    'conversation_cache_disk_min_tokens': 1024,
+    'conversation_cache_disk_queue_mib': 4096,
+    'drop_oldest': False,
+    'effort_position': 'start',
+    'engine_silence_s': 300,
+    'fit_max_tokens': True,
+    'idle_unload_s': 0,
+    'preserve_thinking': False,
+    'reasoning_budget_tokens': 0,
+    'script_filter': 'off',
+    'switch_on_request': False,
+    'thinking_max_codeblocks': 0,
+    'truncate_middle': False,
+}
+RUNTIME_DEFAULT_LABELS = {
+    'kv': 'Engine default',
+    'context': 'Engine default',
+    'threads': 'Engine default',
+    'mtp': 'As installed',
+    'sampling.temperature': 'Model / request',
+    'sampling.top_p': 'Model / request',
+    'sampling.top_k': 'Model / request',
+    'sampling.min_p': 'Model / request',
+}
 VALUE_UNITS = {
     key: unit
     for unit, keys in {
@@ -361,7 +391,7 @@ class Panel:
     def editor(self, advanced=False):
         name = self.selected()
         data = self.call('presets', 'show', name)
-        inherited = presets.inherited_settings(data['model'], self.models)
+        inherited = {**SETTING_DEFAULTS, **presets.inherited_settings(data['model'], self.models)}
         query = ''
         index = start = 0
         message = ''
@@ -397,10 +427,11 @@ class Panel:
                 if key == 'raw_flags':
                     value = shlex.join(data['raw_flags'])
                     overridden = bool(value)
-                    value = value or '—'
+                    value = value or 'None'
                 else:
                     overridden = key in data['overrides']
-                    value = display_number(key, data['overrides'].get(key, inherited.get(key, '—')))
+                    default = inherited.get(key, RUNTIME_DEFAULT_LABELS.get(key, 'Runtime default'))
+                    value = display_number(key, data['overrides'].get(key, default))
                 attr = curses.A_REVERSE | self.accent if position == index else 0
                 row = 4 + (position - start) * row_height
                 marker = '> ' if position == index else '  '
