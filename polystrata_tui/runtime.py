@@ -99,11 +99,18 @@ def _external(port, endpoint, *, url=None, key=None):
     if isinstance(data.get('live'), dict) and data['live'].get('state') in ('reading', 'generating', 'unloaded', 'idle'):
         safe['live']['state'] = data['live']['state']
     safe['last_timings'] = numeric(identity.get('last_timings'))
+    for key in ('max_context', 'uptime_s'):
+        if key in identity:
+            safe[key] = numeric(identity[key])
     safe['loaded'] = identity.get('loaded') if isinstance(identity.get('loaded'), bool) else None
     return {**safe, 'ownership': 'external', 'lifecycle_authority': False, 'api_url': url}
 
 
 METRIC_FIELDS = set('prefill_tok_s_mean generated prompt_read prompt_total tok_s_mean elapsed elapsed_s max_tokens reused tok_s_window_s parallel running waiting admitting now cpu gpu memory uptime_s active pending completed total elapsed_ms tokens_per_s tokens_per_s_mean gpu_util gpu_temp gpu_power gpu_mem_used gpu_mem_total ram_used ram_total cpu_percent swap_used requests input_tokens output_tokens prompt_tokens completion_tokens prompt_ms decode_ms prefill_ms total_ms tokens_per_second tok_s prompt_tok_s decode_tok_s busy queued in_flight'.split())
+METRIC_FIELDS.update('gpu_power_limit swap_total disk_read_mb disk_write_mb gpu_pcie_rx_mb gpu_pcie_tx_mb '
+                     'gpu_pcie_gen gpu_pcie_gen_max gpu_pcie_width gpu_pcie_width_max since at cache_n prompt_n '
+                     'prompt_per_token_ms prompt_per_second predicted_n predicted_ms predicted_per_token_ms '
+                     'predicted_per_second draft_n draft_n_accepted'.split())
 
 
 def status(name=None, *, port=None):
@@ -151,6 +158,8 @@ def _live(data):
             endpoint = _managed_endpoint(data)
             live = _external(endpoint.port, '/health', url=data['api_url'].rstrip('/'))
             data['loaded'] = live['loaded']
+            if 'max_context' in live:
+                data['max_context'] = live['max_context']
             if data['loaded'] is not None:
                 data['model_state'] = 'ready' if data['loaded'] else 'unloaded'
         except (ValueError, RuntimeError):

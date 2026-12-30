@@ -156,6 +156,41 @@ class PanelTests(unittest.TestCase):
                           if y == 14 and attrs == (tui.curses.A_REVERSE,)]
                 self.assertEqual(inputs, ['> ' + tui.fit_text(value, width - 4, tail=True)])
 
+    def test_numeric_readouts_show_units_and_wrap_at_minimum_width(self):
+        screen = Screen([], (14, 46))
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        panel.details = tui.readable({
+            'last_timings': {'predicted_per_token_ms': 4.25},
+            'hardware': {'gpu_mem_total': 16_000_000_000, 'gpu_temp': 65, 'gpu_power': 72.5,
+                         'cpu': 0, 'disk_read_mb': 8, 'swap_used': None},
+            'live': {'generated': 1024, 'tok_s': 24.5, 'elapsed_s': 10},
+            'port': 8080, 'generation_ready': True,
+        })
+        self.assertEqual(panel.details, [
+            'last_timings: predicted_per_token_ms: 4.25 ms/token',
+            'hardware: gpu_mem_total: 16 GB', 'hardware: gpu_temp: 65 °C',
+            'hardware: gpu_power: 72.5 W', 'hardware: cpu: 0 %',
+            'hardware: disk_read_mb: 8 MiB/s', 'hardware: swap_used: None',
+            'live: generated: 1,024 tokens', 'live: tok_s: 24.5 tokens/s',
+            'live: elapsed_s: 10 s', 'port: 8080', 'generation_ready: True',
+        ])
+        panel.draw()
+        self.assertIn('ms/token', screen.frames[-1])
+
+    def test_settings_display_units_and_accept_native_values(self):
+        screen = Screen([10, *'vram_reserve_mib', 10, *'512', 10])
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        panel.names = ['daily']
+        data = {'raw_flags': [], 'overrides': {'vram_reserve_mib': 256}}
+        with patch.object(panel, 'call', return_value=data) as call, \
+                patch.object(panel, 'prompt', wraps=panel.prompt) as prompt:
+            panel.editor(advanced=True)
+        self.assertIn('vram_reserve_mib [int] = 256 MiB', panel.details)
+        self.assertIn('(MiB)', prompt.call_args.args[0])
+        call.assert_called_with('presets', 'edit', 'daily', '--set', 'vram_reserve_mib=512')
+
     def test_narrow_prompt_scroll_has_no_gaps_and_unicode_edits(self):
         screen = Screen([tui.curses.KEY_NPAGE, tui.curses.KEY_NPAGE,
                          'ż', 'ó', tui.curses.KEY_LEFT, tui.curses.KEY_BACKSPACE,

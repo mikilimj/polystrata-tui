@@ -110,7 +110,10 @@ print(json.dumps({'ok': True, 'state': 'ready' if p.exists() else 'stopped', 'ap
                     return
                 self.send_response(200 if auth == 'Bearer PRIVATE' else 401)
                 self.end_headers()
-                self.wfile.write(b'{"service":"strata","loaded":true,"totals":{"completed":7}}')
+                self.wfile.write(b'{"service":"strata","loaded":true,"max_context":8192,"uptime_s":12,'
+                                 b'"totals":{"completed":7},"hardware":{"gpu_mem_total":16000000000,'
+                                 b'"gpu_power_limit":300,"disk_read_mb":8,"unknown":123},'
+                                 b'"last_timings":{"predicted_per_token_ms":4.25}}')
             def log_message(self, *args): pass
         with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as folder:
             thread = threading.Thread(target=server.serve_forever)
@@ -135,7 +138,13 @@ print(json.dumps({'ok': True, 'state': 'ready' if p.exists() else 'stopped', 'ap
                 config.write_text(json.dumps({'api_key': key}))
                 result = cli('test')
                 self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertEqual(json.loads(result.stdout)['totals']['completed'], 7)
+                data = json.loads(result.stdout)
+                self.assertEqual(data['totals']['completed'], 7)
+                self.assertEqual(data['hardware'], {'gpu_mem_total': 16_000_000_000,
+                                                   'gpu_power_limit': 300, 'disk_read_mb': 8})
+                self.assertEqual(data['last_timings']['predicted_per_token_ms'], 4.25)
+                self.assertEqual(data['max_context'], 8192)
+                self.assertEqual(data['uptime_s'], 12)
             env['STRATA_API_KEY'] = 'PRIVATE,second'
             config.write_text('{"api_key":"wrong"}')
             self.assertEqual(cli('test').returncode, 0)

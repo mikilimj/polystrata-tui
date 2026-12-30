@@ -26,17 +26,57 @@ def command(*args):
     return data
 
 
-def readable(value, prefix=''):
+BYTE_FIELDS = {'gpu_mem_used', 'gpu_mem_total', 'ram_used', 'ram_total', 'swap_used', 'swap_total'}
+VALUE_UNITS = {
+    key: unit
+    for unit, keys in {
+        '%': 'cpu cpu_percent gpu_util',
+        '°C': 'gpu_temp',
+        'W': 'gpu_power gpu_power_limit',
+        'MiB/s': 'disk_read_mb disk_write_mb gpu_pcie_rx_mb gpu_pcie_tx_mb',
+        'lanes': 'gpu_pcie_width gpu_pcie_width_max',
+        'ms': 'elapsed_ms prompt_ms decode_ms prefill_ms total_ms predicted_ms',
+        'ms/token': 'prompt_per_token_ms predicted_per_token_ms',
+        's': 'elapsed elapsed_s uptime_s tok_s_window_s idle_unload_s engine_silence_s',
+        's since epoch': 'time now since at',
+        'tokens/s': ('prefill_tok_s_mean tok_s_mean tokens_per_s tokens_per_s_mean tokens_per_second '
+                     'tok_s prompt_tok_s decode_tok_s prompt_per_second predicted_per_second'),
+        'tokens': ('context max_context max_tokens generated prompt_read prompt_total reused input_tokens '
+                   'output_tokens prompt_tokens completion_tokens cache_n prompt_n predicted_n draft_n '
+                   'draft_n_accepted reasoning_budget_tokens conversation_cache_disk_min_tokens sampling.top_k'),
+        'MiB': ('vram_reserve_mib conversation_cache_disk_mib conversation_cache_disk_queue_mib '
+                'conversation_cache_prefault_mib'),
+        'requests': 'requests requests_kept active pending completed running waiting admitting queued in_flight',
+        'slots': 'parallel',
+        'threads': 'threads',
+        'codeblocks': 'thinking_max_codeblocks',
+    }.items()
+    for key in keys.split()
+}
+
+
+def display_number(key, value):
+    if type(value) not in (int, float):
+        return str(value)
+    if key in BYTE_FIELDS:
+        return f'{value / 1_000_000_000:,.3f}'.rstrip('0').rstrip('.') + ' GB'
+    unit = VALUE_UNITS.get(key)
+    if unit == 'MiB/s':
+        return f'{value:.4g} {unit}'
+    return f'{value:,} {unit}' if unit else str(value)
+
+
+def readable(value, prefix='', field=''):
     """Compact labeled readouts, including runtime fields added by newer engines."""
     lines = []
     if isinstance(value, dict):
         for key, item in value.items():
-            lines.extend(readable(item, f'{prefix}{key}: '))
+            lines.extend(readable(item, f'{prefix}{key}: ', key))
     elif isinstance(value, list):
         for item in value:
-            lines.extend(readable(item, prefix))
+            lines.extend(readable(item, prefix, field))
     else:
-        for line in str(value).splitlines() or ['—']:
+        for line in display_number(field, value).splitlines() or ['—']:
             lines.append(prefix + line)
     return lines
 
@@ -171,8 +211,13 @@ class Panel:
     def page_size(self):
         return max(1, self.screen.getmaxyx()[0] - 11 - self.prompt_rows)
 
+    def detail_lines(self):
+        _, width = self.screen.getmaxyx()
+        left = 30 if width >= 90 and self.names else 1
+        return [row for line in self.details for row in wrap_text(line, max(1, width - left - 1)) or ['']]
+
     def scroll(self, key):
-        self.offset = max(0, min(max(0, len(self.details) - self.page_size()),
+        self.offset = max(0, min(max(0, len(self.detail_lines()) - self.page_size()),
                                 self.offset + (self.page_size() if key == curses.KEY_NPAGE else -self.page_size())))
 
     def draw(self):
@@ -207,8 +252,8 @@ class Panel:
         progress = 'Working…' if self.future else 'Refresh every 3s'
         self.line(4, f'[{self.view.upper()}]  v next view  /  {progress}',
                   self.pending if self.future else self.accent, col=left)
-        self.offset = min(self.offset, max(0, len(self.details) - self.page_size()))
-        details = self.details
+        details = self.detail_lines()
+        self.offset = min(self.offset, max(0, len(details) - self.page_size()))
         if not details:
             if self.future:
                 details = ['Waiting for the current operation…']
@@ -225,9 +270,9 @@ class Panel:
         for row, text in enumerate(details[self.offset:self.offset + self.page_size()], 6):
             self.line(row, text, col=left)
         if self.details:
-            end = min(len(self.details), self.offset + self.page_size())
+            end = min(len(details), self.offset + self.page_size())
             self.line(height - 5 - self.prompt_rows,
-                      f'{self.offset + 1}–{end} of {len(self.details)} lines / PgUp/PgDn scroll', col=left)
+                      f'{self.offset + 1}–{end} of {len(details)} lines / PgUp/PgDn scroll', col=left)
         self.line(height - 3, ('ERROR: ' if self.error else '') + self.message,
                   curses.A_BOLD | self.failure if self.error else self.success)
         if self.prompt_rows:
@@ -323,7 +368,7 @@ class Panel:
         for item in items:
             key = item['key']
             value = data['raw_flags'] if key == 'raw_flags' else data['overrides'].get(key, '(inherited from installed model)')
-            self.details.append(f"{key} [{item['type']}] = {value}")
+            self.details.append(f"{key} [{item['type']}] = {display_number(key, value)}")
         self.draw()
         key = self.prompt('Setting key')
         if not key:
@@ -331,7 +376,8 @@ class Panel:
         if key not in [s['key'] for s in items]:
             raise ValueError('Choose a listed setting; use a advanced search for other settings.')
         spec = next(s for s in items if s['key'] == key)
-        value = self.prompt(f"{key} {spec['constraints']} (blank resets inheritance)")
+        unit = f" ({VALUE_UNITS[key]})" if key in VALUE_UNITS else ''
+        value = self.prompt(f"{key}{unit} {spec['constraints']} (blank resets inheritance)")
         if value is None:
             return
         args = ['presets', 'edit', name]
@@ -433,7 +479,6 @@ class Panel:
                             self.next_refresh = time.monotonic() + 3
                             continue
                         self.details = readable(result)
-                        self.offset = min(self.offset, max(0, len(self.details) - 1))
                         self.error = False
                         if self.setup_pending:
                             self.reload()
