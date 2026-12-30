@@ -287,16 +287,18 @@ class Panel:
                       'j/k select  v view  ? help  q quit')
         self.screen.refresh()
 
-    def prompt(self, label):
-        value = ''
+    def prompt(self, label, initial='', draw=None):
+        value = initial
+        redraw = draw or self.draw
         self.screen.timeout(-1)
-        self.offset = 0
+        if draw is None:
+            self.offset = 0
         try:
             while True:
                 height, width = self.screen.getmaxyx()
                 rows = wrap_text(label, max(1, width - 2))[-max(1, height - 3):]
                 self.prompt_rows = len(rows)
-                self.draw()
+                redraw()
                 if not self.usable():
                     key = self.screen.get_wch()
                     if key in (27, '\x1b'):
@@ -310,8 +312,8 @@ class Panel:
                 if isinstance(key, str) and key in ('\n', '\r', '\x1b', '\x08', '\x7f'):
                     key = ord(key)
                 if key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
-                    self.scroll(key)
-                    self.draw()
+                    if draw is None:
+                        self.scroll(key)
                     continue
                 if key == 27:
                     return None
@@ -319,6 +321,8 @@ class Panel:
                     return value
                 if key in (8, 127, curses.KEY_BACKSPACE):
                     value = value[:-1]
+                elif key in (21, '\x15'):
+                    value = ''
                 elif isinstance(key, str) and key.isprintable():
                     value += key
         finally:
@@ -356,40 +360,122 @@ class Panel:
 
     def editor(self, advanced=False):
         name = self.selected()
-        query = self.prompt('Search advanced settings (blank lists all)') if advanced else ''
-        if query is None:
-            return
-        items = [s for s in presets.settings(query) if (s['group'] == 'advanced') == advanced]
-        if advanced:
-            items.sort(key=lambda s: s['key'] != 'raw_flags')
         data = self.call('presets', 'show', name)
-        self.offset = 0
-        self.details = ['Settings: type any matching key; PgUp/PgDn scroll; Esc cancels.']
-        for item in items:
-            key = item['key']
-            value = data['raw_flags'] if key == 'raw_flags' else data['overrides'].get(key, '(inherited from installed model)')
-            self.details.append(f"{key} [{item['type']}] = {display_number(key, value)}")
-        self.draw()
-        key = self.prompt('Setting key')
-        if not key:
-            return
-        if key not in [s['key'] for s in items]:
-            raise ValueError('Choose a listed setting; use a advanced search for other settings.')
-        spec = next(s for s in items if s['key'] == key)
-        unit = f" ({VALUE_UNITS[key]})" if key in VALUE_UNITS else ''
-        value = self.prompt(f"{key}{unit} {spec['constraints']} (blank resets inheritance)")
-        if value is None:
-            return
-        args = ['presets', 'edit', name]
-        if not value:
-            args += ['--reset', key]
-        elif key == 'raw_flags':
-            args += ['--raw-flags=' + value]
-        else:
-            args += ['--set', key + '=' + value]
-        self.call(*args)
-        self.message = 'Saved. Inherited defaults remain live; restart explicitly to apply to a running instance.'
-        self.next_refresh = 0
+        inherited = presets.inherited_settings(data['model'], self.models)
+        query = ''
+        index = start = 0
+        message = ''
+        failed = False
+
+        def grid_size():
+            height, width = self.screen.getmaxyx()
+            return (height - 6 - self.prompt_rows) // (3 if width < 78 else 1)
+
+        def draw():
+            nonlocal start
+            self.screen.erase()
+            height, width = self.screen.getmaxyx()
+            if not self.usable():
+                self.line(1, 'Resize to 46 x 14; Esc returns.')
+                self.screen.refresh()
+                return
+            title = 'ADVANCED SETTINGS' if advanced else 'PRESET SETTINGS'
+            self.line(0, f'{title} / {name}', curses.A_BOLD | self.heading)
+            self.line(1, f"Model: {data['model']}" + (f' / Filter: {query}' if query else ''))
+            stacked = width < 78
+            value_col = 38
+            model_col = (width + value_col) // 2
+            if not stacked:
+                self.line(3, '  Setting', self.heading)
+                self.line(3, 'Preset override', self.heading, col=value_col)
+                self.line(3, 'Model value', self.heading, col=model_col)
+            count = max(0, grid_size())
+            start = max(0, min(start, index, len(items) - count), index - count + 1)
+            if not items:
+                self.line(4, 'No matching settings.')
+            for position, item in enumerate(items[start:start + count], start):
+                key = item['key']
+                model = display_number(key, inherited[key]) if key in inherited else '—'
+                if key == 'raw_flags':
+                    override = shlex.join(data['raw_flags']) or '—'
+                else:
+                    override = display_number(key, data['overrides'][key]) if key in data['overrides'] else 'Inherit'
+                attr = curses.A_REVERSE | self.accent if position == index else 0
+                row = 4 + (position - start) * (3 if stacked else 1)
+                self.line(row, ('> ' if position == index else '  ') + key, attr,
+                          width=None if stacked else value_col - 2)
+                if stacked:
+                    self.line(row + 1, '  Preset: ' + override, attr)
+                    self.line(row + 2, '  Model:  ' + model, attr)
+                else:
+                    self.line(row, override, attr, col=value_col, width=model_col - value_col - 1)
+                    self.line(row, model, attr, col=model_col)
+            if self.prompt_rows:
+                self.line(height - 1, 'Enter submit  Ctrl+U clear  Esc cancel')
+            else:
+                self.line(height - 2, message, self.failure if failed else self.success)
+                self.line(height - 1, '↑↓/jk  Enter edit  Del reset  / find  Esc')
+            self.screen.refresh()
+
+        def matching():
+            return [item for item in presets.settings(query) if not advanced or item['group'] == 'advanced']
+
+        items = matching()
+        try:
+            while True:
+                self.screen.timeout(-1)
+                draw()
+                key = self.screen.getch()
+                if key in (27, ord('q')):
+                    return
+                if not self.usable():
+                    continue
+                if key == ord('/'):
+                    value = self.prompt('Find a setting (blank shows all)', query, draw)
+                    if value is not None:
+                        query = value
+                        items = matching()
+                        index = start = 0
+                        message = ''
+                    continue
+                if key in (curses.KEY_UP, ord('k'), curses.KEY_DOWN, ord('j'),
+                           curses.KEY_NPAGE, curses.KEY_PPAGE):
+                    step = {curses.KEY_NPAGE: grid_size(), curses.KEY_PPAGE: -grid_size(),
+                            curses.KEY_UP: -1, ord('k'): -1}.get(key, 1)
+                    index = max(0, min(len(items) - 1, index + step))
+                    continue
+                if not items or key not in (10, 13, curses.KEY_ENTER, curses.KEY_DC):
+                    continue
+                spec = items[index]
+                setting = spec['key']
+                current = data['overrides'].get(setting, '')
+                if setting == 'raw_flags':
+                    current = shlex.join(data['raw_flags'])
+                elif not isinstance(current, str):
+                    current = json.dumps(current)
+                value = ''
+                if key != curses.KEY_DC:
+                    unit = f' ({VALUE_UNITS[setting]})' if setting in VALUE_UNITS else ''
+                    value = self.prompt(f"{setting}{unit} {spec['constraints']}", current, draw)
+                if value is None or value == current:
+                    continue
+                args = ['presets', 'edit', name]
+                if not value:
+                    args += ['--reset', setting]
+                elif setting == 'raw_flags':
+                    args += ['--raw-flags=' + value]
+                else:
+                    args += ['--set', setting + '=' + value]
+                try:
+                    data = self.call(*args)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    message, failed = 'ERROR: ' + str(exc), True
+                else:
+                    message, failed = 'Saved. Restart to apply to a running instance.', False
+                    self.message = message
+                    self.next_refresh = 0
+        finally:
+            self.screen.timeout(100)
 
     def handle(self, key):
         if not self.usable():
@@ -451,12 +537,12 @@ class Panel:
             self.offset = 0
             self.details = ['GETTING STARTED', '1. i imports local GGUF; d downloads a supported model.',
                             '2. n creates a named preset from an installed model.',
-                            '3. e edits common settings; a searches advanced settings and raw_flags.',
-                            'Blank setting resets to inherited model defaults. Esc cancels prompts.',
+                            '3. e opens the preset settings grid; a shows advanced settings.',
+                            'In the grid, Enter edits, Del restores inheritance, and / filters.',
                             '4. r explicitly launches; R explicitly restarts with changed settings.',
                             'v cycles live status, metrics and logs. o monitors external ports read-only.',
                             'p returns to presets; arrows select; PgUp/PgDn scroll; q quits.',
-                            'n new preset; e common settings; a advanced settings; x native commands.',
+                            'n new preset; e settings; a advanced settings; x native commands.',
                             'i Import; d Download; o external port; p return to presets.',
                             'Servers remain running when this panel closes.']
             self.next_refresh = time.monotonic() + 30

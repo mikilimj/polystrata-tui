@@ -25,7 +25,7 @@ show their visible line range; use PgUp/PgDn to see the rest.
 | Keys | Action |
 | --- | --- |
 | ↑/↓ or j/k | Select a preset |
-| n / e / a | New preset / common settings / searchable advanced settings |
+| n / e / a | New preset / settings grid / advanced settings grid |
 | i / d | Import local GGUF / download supported model |
 | r / s / R | Run / stop / restart |
 | v | Cycle status, metrics, and logs (external ports: status and metrics) |
@@ -38,6 +38,12 @@ show their visible line range; use PgUp/PgDn to see the rest.
 Numeric readouts show units where applicable, including GB for RAM and VRAM,
 watts and Celsius for GPU telemetry, and tokens and durations for inference.
 Preset settings use the units expected by PolyStrata, such as MiB for memory reserves.
+
+The settings grid shows preset overrides beside the installed model's values.
+On narrow terminals it stacks those values under each setting. Use ↑/↓ or j/k
+to select a row, Enter to edit and save, Del to restore inheritance, and / to
+filter by setting name. Ctrl+U clears the edit field and Esc returns to the
+dashboard. Raw flags take precedence over matching preset settings.
 
 Before this layout, several shortcut rows preceded the selected preset and readout.
 The current [wide frame](tests/fixtures/dashboard-wide.txt) and
@@ -113,7 +119,8 @@ polystrata-tui native -- connect --help
 
 See the [release scope](docs/scope.md), [design decisions](docs/adr/), and [project website](https://mikilimj.github.io/polystrata-tui/).
 
-Press `?` for help. `e` opens common settings, `a` searches advanced settings, and PgUp/PgDn scroll settings and readouts.
+Press `?` for help. `e` opens settings with common options first, `a` shows
+only advanced settings, and PgUp/PgDn page through settings and readouts.
 
 `native -- COMMAND` inherits terminal input and output for interactive tools. Add `--json` before `native` to capture its output in one JSON result. `run --foreground` stays attached to the terminal, requires the preset to be stopped, and cannot be combined with `--json`. The native server handles Ctrl+C and returns its own exit code.
 

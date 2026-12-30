@@ -172,16 +172,10 @@ class PresetStore:
             Path(tmp).unlink(missing_ok=True)
 
 
-def resolve(preset, installed):
-    """Return a fresh native serve config; installed maps model IDs to setup paths.
-
-    Precedence: setup args < setup user_args < preset settings < raw_flags.
-    Both args and user_args are updated so native engine_args cannot undo overrides.
-    """
-    preset = _preset(preset)
-    if preset['model'] not in installed:
-        raise ValueError(f"model is not installed: {preset['model']}")
-    cfg = json.loads(Path(installed[preset['model']]).read_text(encoding='utf-8-sig'))
+def _model_config(model, installed):
+    if model not in installed:
+        raise ValueError(f'model is not installed: {model}')
+    cfg = json.loads(Path(installed[model]).read_text(encoding='utf-8-sig'))
     if not isinstance(cfg, dict) or not isinstance(cfg.get('args'), list) or not all(isinstance(t, str) for t in cfg['args']):
         raise ValueError('native setup config must contain an args list of strings')
     if not isinstance(cfg.get('exe'), str) or not cfg['exe']:
@@ -205,6 +199,38 @@ def resolve(preset, installed):
             if flag in previous and flag not in current:
                 del mine[flag]
         user = [token for groups in mine.values() for group in groups for token in group]
+    return cfg, user
+
+
+def inherited_settings(model, installed):
+    """Read the supported settings supplied by the installed model."""
+    config, user = _model_config(model, installed)
+    values = {}
+    for key in SETTINGS:
+        section, dot, field = key.partition('.')
+        source = config.get(section) if dot else config
+        value = source.get(field if dot else key) if isinstance(source, dict) else None
+        if type(value) in (str, int, float, bool):
+            values[key] = value
+    flags = {flag: key for key, flag in FLAGS.items()}
+    flags['--ctx'] = 'context'
+    for option, *args in _groups(_merge_flags(config['args'], user)):
+        flag, equals, attached = option.partition('=')
+        if flag in flags and (equals or args):
+            key = flags[flag]
+            value = attached if equals else args[0]
+            values[key] = int(value) if SETTINGS[key][0] == 'int' and value.isdecimal() else value
+    return values
+
+
+def resolve(preset, installed):
+    """Return a fresh native serve config; installed maps model IDs to setup paths.
+
+    Precedence: setup args < setup user_args < preset settings < raw_flags.
+    Both args and user_args are updated so native engine_args cannot undo overrides.
+    """
+    preset = _preset(preset)
+    cfg, user = _model_config(preset['model'], installed)
     extra = []
     for key, value in preset['overrides'].items():
         if key in FLAGS:

@@ -178,19 +178,6 @@ class PanelTests(unittest.TestCase):
         panel.draw()
         self.assertIn('ms/token', screen.frames[-1])
 
-    def test_settings_display_units_and_accept_native_values(self):
-        screen = Screen([10, *'vram_reserve_mib', 10, *'512', 10])
-        panel = tui.Panel(screen)
-        self.addCleanup(panel.pool.shutdown)
-        panel.names = ['daily']
-        data = {'raw_flags': [], 'overrides': {'vram_reserve_mib': 256}}
-        with patch.object(panel, 'call', return_value=data) as call, \
-                patch.object(panel, 'prompt', wraps=panel.prompt) as prompt:
-            panel.editor(advanced=True)
-        self.assertIn('vram_reserve_mib [int] = 256 MiB', panel.details)
-        self.assertIn('(MiB)', prompt.call_args.args[0])
-        call.assert_called_with('presets', 'edit', 'daily', '--set', 'vram_reserve_mib=512')
-
     def test_narrow_prompt_scroll_has_no_gaps_and_unicode_edits(self):
         screen = Screen([tui.curses.KEY_NPAGE, tui.curses.KEY_NPAGE,
                          'ż', 'ó', tui.curses.KEY_LEFT, tui.curses.KEY_BACKSPACE,
@@ -266,7 +253,8 @@ class PanelTests(unittest.TestCase):
             env = {'POLYSTRATA_HOME': str(Path(root) / 'native'), 'XDG_CONFIG_HOME': str(Path(root) / 'config'), 'HOME': root, 'XDG_STATE_HOME': str(Path(root) / 'state')}
             # Create preset; invalid edit must remain visible and preserve inheritance.
             keys = [ord('n'), *map(ord, 'demo'), 10, *map(ord, 'daily'), 10,
-                    ord('e'), *map(ord, 'port'), 10, *map(ord, '99999'), 10, ord('q')]
+                    ord('e'), ord('/'), *map(ord, 'port'), 10,
+                    10, *map(ord, '99999'), 10, 27, ord('q')]
             screen = Screen(keys)
             with patch.dict(os.environ, env):
                 self.assertEqual(tui.Panel(screen).run(), 0)
@@ -274,6 +262,40 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(data['model'], 'demo')
             self.assertEqual(data['overrides'], {})
             self.assertTrue(any('invalid value for port' in f for f in screen.frames))
+
+    def test_settings_grid_shows_model_values_and_restores_inheritance(self):
+        import tempfile
+        import os
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            terminal = Path(root) / 'terminal'
+            terminal.mkdir()
+            (terminal / 'strata-demo.json').write_text(json.dumps({
+                'exe': '/fake', 'args': ['--ctx', '4096'], 'user_args': ['--max-context=8192',
+                '--vram-reserve-mib', '256', '--api-key', 'SECRET'], 'port': 9000,
+                'sampling': {'temperature': 0.7}}))
+            env = {'POLYSTRATA_HOME': root, 'XDG_CONFIG_HOME': root, 'HOME': root}
+            with patch.dict(os.environ, env):
+                tui.command('presets', 'create', 'daily', '--model', 'demo', '--set', 'port=9100')
+                screen = Screen([ord('e'), tui.curses.KEY_DOWN, ord('/'), *map(ord, 'port'), 10,
+                                 tui.curses.KEY_DC, 27, ord('q')])
+                self.assertEqual(tui.Panel(screen).run(), 0)
+                self.assertEqual(tui.command('presets', 'show', 'daily')['overrides'], {})
+                wide = '\n'.join(screen.frames)
+                self.assertIn('Preset override', wide)
+                self.assertIn('Model value', wide)
+                self.assertIn('8,192 tokens', wide)
+                self.assertIn('9100', wide)
+                self.assertIn('9000', wide)
+                self.assertIn('0.7', wide)
+                narrow = Screen([ord('a'), ord('/'), *map(ord, 'vram_reserve_mib'), 10,
+                                 10, *map(ord, '512'), 10, 27, ord('q')], (14, 46))
+                self.assertEqual(tui.Panel(narrow).run(), 0)
+                self.assertEqual(tui.command('presets', 'show', 'daily')['overrides'], {'vram_reserve_mib': 512})
+                shown = '\n'.join(narrow.frames)
+                self.assertIn('Model:  256 MiB', shown)
+                self.assertIn('Preset: 512 MiB', shown)
+                self.assertNotIn('SECRET', wide + shown)
 
     def test_advanced_raw_flags_and_reset_round_trip(self):
         import tempfile
@@ -286,11 +308,11 @@ class PanelTests(unittest.TestCase):
             (terminal / 'strata-demo.json').write_text(json.dumps({'exe': '/fake', 'args': []}))
             with patch.dict(os.environ, {'POLYSTRATA_HOME': root, 'XDG_CONFIG_HOME': root, 'HOME': root, 'XDG_STATE_HOME': str(Path(root) / 'state')}):
                 tui.command('presets', 'create', 'daily', '--model', 'demo')
-                keys = [ord('a'), *map(ord, 'raw'), 10, *map(ord, 'raw_flags'), 10,
-                        *map(ord, '--threads 4'), 10, ord('q')]
+                keys = [ord('a'), ord('/'), *map(ord, 'raw'), 10, 10,
+                        *map(ord, '--threads 4'), 10, 27, ord('q')]
                 self.assertEqual(tui.Panel(Screen(keys)).run(), 0)
                 self.assertEqual(tui.command('presets', 'show', 'daily')['raw_flags'], ['--threads', '4'])
-                keys = [ord('a'), *map(ord, 'raw'), 10, *map(ord, 'raw_flags'), 10, 10, ord('q')]
+                keys = [ord('a'), ord('/'), *map(ord, 'raw'), 10, 10, 21, 10, 27, ord('q')]
                 self.assertEqual(tui.Panel(Screen(keys)).run(), 0)
                 self.assertEqual(tui.command('presets', 'show', 'daily')['raw_flags'], [])
 
