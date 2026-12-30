@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import curses
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -103,6 +104,25 @@ def wrap_text(text, width):
 
 
 class Panel:
+    accent = heading = success = pending = failure = 0
+
+    def enable_colors(self):
+        if os.getenv('NO_COLOR'):
+            return
+        try:
+            if not curses.has_colors():
+                return
+            curses.use_default_colors()
+            colors = (curses.COLOR_CYAN, curses.COLOR_MAGENTA, curses.COLOR_GREEN,
+                      curses.COLOR_YELLOW, curses.COLOR_RED)
+            for pair, foreground in enumerate(colors, 1):
+                curses.init_pair(pair, foreground, -1)
+            self.accent, self.heading, self.success, self.pending, self.failure = (
+                curses.color_pair(pair) for pair in range(1, len(colors) + 1)
+            )
+        except (curses.error, ValueError):
+            pass  # Keep monochrome attributes on limited terminals.
+
     def __init__(self, screen, command=command):
         self.screen, self.command = screen, command
         self.names, self.models = [], {}
@@ -158,7 +178,7 @@ class Panel:
     def draw(self):
         self.screen.erase()
         height, width = self.screen.getmaxyx()
-        self.line(0, 'POLYSTRATA  /  Control panel', curses.A_BOLD)
+        self.line(0, 'POLYSTRATA  /  Control panel', curses.A_BOLD | self.accent)
         if not self.usable():
             self.line(1, 'Resize to 46 x 14; q quits.')
             self.line(2, self.message)
@@ -170,22 +190,23 @@ class Panel:
         sidebar = width >= 90 and bool(self.names)
         left = 30 if sidebar else 1
         if sidebar:
-            self.line(3, f'PRESETS  {self.index + 1}/{len(self.names)}', curses.A_BOLD, width=25)
+            self.line(3, f'PRESETS  {self.index + 1}/{len(self.names)}', curses.A_BOLD | self.heading, width=25)
             count = max(1, height - 8 - self.prompt_rows)
             start = max(0, min(self.index - count + 1, len(self.names) - count))
             for row, name in enumerate(self.names[start:start + count], 5):
                 active = name == self.names[self.index] and not self.port
                 self.line(row, ('> ' if active else '  ') + name,
-                          curses.A_REVERSE if active else 0, width=25)
+                          curses.A_REVERSE | self.accent if active else 0, width=25)
         if self.port:
             target = f'EXTERNAL :{self.port} / read-only'
         elif self.names:
             target = f'PRESET {self.index + 1}/{len(self.names)} / {self.selected()}'
         else:
             target = 'WELCOME / Create your first preset' if self.models else 'WELCOME / Set up your first model'
-        self.line(3, target, curses.A_BOLD, col=left)
+        self.line(3, target, curses.A_BOLD | self.heading, col=left)
         progress = 'Working…' if self.future else 'Refresh every 3s'
-        self.line(4, f'[{self.view.upper()}]  v next view  /  {progress}', col=left)
+        self.line(4, f'[{self.view.upper()}]  v next view  /  {progress}',
+                  self.pending if self.future else self.accent, col=left)
         self.offset = min(self.offset, max(0, len(self.details) - self.page_size()))
         details = self.details
         if not details:
@@ -208,13 +229,14 @@ class Panel:
             self.line(height - 5 - self.prompt_rows,
                       f'{self.offset + 1}–{end} of {len(self.details)} lines / PgUp/PgDn scroll', col=left)
         self.line(height - 3, ('ERROR: ' if self.error else '') + self.message,
-                  curses.A_BOLD if self.error else 0)
+                  curses.A_BOLD | self.failure if self.error else self.success)
         if self.prompt_rows:
             self.line(height - 1, 'Enter submit  /  Esc cancel  /  PgUp/PgDn scroll')
         else:
             actions = ('o change port  p presets' if self.port else
                        'r run  s stop  R restart' if self.names else 'i Import  d Download  n new preset')
-            self.line(height - 2, actions + ('  e settings  a advanced' if width >= 76 and self.names and not self.port else ''))
+            self.line(height - 2, actions + ('  e settings  a advanced' if width >= 76 and self.names and not self.port else ''),
+                      self.accent)
             views = 'status/metrics' if self.port else 'metrics/logs/status'
             self.line(height - 1, f'↑↓/jk select  v {views}  ? help  q quit' if width >= 76 else
                       'j/k select  v view  ? help  q quit')
@@ -236,8 +258,8 @@ class Panel:
                         return None
                     continue
                 for row, text in enumerate(rows, height - 2 - len(rows)):
-                    self.line(row, text, curses.A_BOLD)
-                self.line(height - 2, '> ' + fit_text(value, width - 4, tail=True), curses.A_REVERSE)
+                    self.line(row, text, curses.A_BOLD | self.pending)
+                self.line(height - 2, '> ' + fit_text(value, width - 4, tail=True), curses.A_REVERSE | self.accent)
                 self.screen.refresh()
                 key = self.screen.get_wch()
                 if isinstance(key, str) and key in ('\n', '\r', '\x1b', '\x08', '\x7f'):
@@ -399,6 +421,7 @@ class Panel:
             self.next_refresh = time.monotonic() + 30
 
     def run(self):
+        self.enable_colors()
         self.screen.timeout(100)
         try:
             try:

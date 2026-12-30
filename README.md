@@ -45,7 +45,9 @@ checked by the test suite.
 Use a Linux UTF-8 terminal with curses and at least **46 columns × 14 rows**.
 Below that size, resize the terminal or press q to leave. No mouse or color support
 is required: selection uses both a `>` marker and reverse video; errors have an
-`ERROR:` label. The panel uses monochrome attributes, including with `NO_COLOR`.
+`ERROR:` label. The panel uses your terminal palette and background. Cyan marks actions and
+selection, magenta marks headings, yellow marks prompts and work in progress,
+green marks successful updates, and red marks errors. Set `NO_COLOR=1` for monochrome.
 `TERM=dumb` may lack the cursor controls needed by curses; use the noninteractive
 commands below if the panel cannot open or redraw properly. Piped invocation
 returns an actionable error instead of opening fullscreen.

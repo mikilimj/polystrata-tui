@@ -42,6 +42,28 @@ class Screen:
 
 
 class PanelTests(unittest.TestCase):
+    def test_color_highlights_keep_monochrome_cues(self):
+        screen = Screen([])
+        panel = tui.Panel(screen)
+        self.addCleanup(panel.pool.shutdown)
+        panel.names = ['daily']
+        panel.error, panel.message = True, 'Offline'
+        with patch.dict(tui.os.environ, NO_COLOR='1'), patch.object(tui.curses, 'has_colors', return_value=True) as supported:
+            panel.enable_colors()
+            supported.assert_not_called()
+            panel.draw()
+            plain = screen.frames[-1]
+            tui.os.environ['NO_COLOR'] = ''
+            with patch.object(tui.curses, 'use_default_colors'), patch.object(tui.curses, 'init_pair') as init, \
+                    patch.object(tui.curses, 'color_pair', side_effect=lambda n: n << 8):
+                panel.enable_colors()
+                init.assert_any_call(5, tui.curses.COLOR_RED, -1)
+        panel.draw()
+        self.assertEqual(screen.frames[-1], plain)
+        styles = {text: attr for _, _, text, (attr,) in screen.writes}
+        self.assertEqual(styles['> daily'], tui.curses.A_REVERSE | 1 << 8)
+        self.assertEqual(styles['ERROR: Offline'], tui.curses.A_BOLD | 5 << 8)
+
     def test_dashboard_frames_and_resize_preserve_selection(self):
         screen = Screen([])
         panel = tui.Panel(screen, command=lambda *args: self.fail('Rendering called the CLI'))
