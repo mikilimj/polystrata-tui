@@ -254,7 +254,7 @@ class PanelTests(unittest.TestCase):
             # Create preset; invalid edit must remain visible and preserve inheritance.
             keys = [ord('n'), *map(ord, 'demo'), 10, *map(ord, 'daily'), 10,
                     ord('e'), ord('/'), *map(ord, 'port'), 10,
-                    10, *map(ord, '99999'), 10, 27, ord('q')]
+                    10, 21, *map(ord, '99999'), 10, 27, ord('q')]
             screen = Screen(keys)
             with patch.dict(os.environ, env):
                 self.assertEqual(tui.Panel(screen).run(), 0)
@@ -282,19 +282,19 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(tui.Panel(screen).run(), 0)
                 self.assertEqual(tui.command('presets', 'show', 'daily')['overrides'], {})
                 wide = '\n'.join(screen.frames)
-                self.assertIn('Preset override', wide)
-                self.assertIn('Model value', wide)
+                self.assertIn(['Setting', 'Value'], [line.split() for line in wide.splitlines()])
                 self.assertIn('8,192 tokens', wide)
-                self.assertIn('9100', wide)
-                self.assertIn('9000', wide)
+                self.assertIn(['>', 'port', '9100', '*'], [line.split() for line in wide.splitlines()])
+                self.assertIn(['>', 'port', '9000'], [line.split() for line in wide.splitlines()])
                 self.assertIn('0.7', wide)
                 narrow = Screen([ord('a'), ord('/'), *map(ord, 'vram_reserve_mib'), 10,
-                                 10, *map(ord, '512'), 10, 27, ord('q')], (14, 46))
+                                 10, 21, *map(ord, '512'), 10, 27, ord('q')], (14, 46))
                 self.assertEqual(tui.Panel(narrow).run(), 0)
                 self.assertEqual(tui.command('presets', 'show', 'daily')['overrides'], {'vram_reserve_mib': 512})
                 shown = '\n'.join(narrow.frames)
-                self.assertIn('Model:  256 MiB', shown)
-                self.assertIn('Preset: 512 MiB', shown)
+                rows = [line.split() for line in shown.splitlines()]
+                self.assertIn(['>', 'vram_reserve_mib', '256', 'MiB'], rows)
+                self.assertIn(['>', 'vram_reserve_mib', '512', 'MiB', '*'], rows)
                 self.assertNotIn('SECRET', wide + shown)
 
     def test_advanced_raw_flags_and_reset_round_trip(self):

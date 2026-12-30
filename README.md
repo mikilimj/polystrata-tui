@@ -39,11 +39,12 @@ Numeric readouts show units where applicable, including GB for RAM and VRAM,
 watts and Celsius for GPU telemetry, and tokens and durations for inference.
 Preset settings use the units expected by PolyStrata, such as MiB for memory reserves.
 
-The settings grid shows preset overrides beside the installed model's values.
-On narrow terminals it stacks those values under each setting. Use ↑/↓ or j/k
-to select a row, Enter to edit and save, Del to restore inheritance, and / to
-filter by setting name. Ctrl+U clears the edit field and Esc returns to the
-dashboard. Raw flags take precedence over matching preset settings.
+The settings grid shows each setting and its value. Values come from the
+installed model unless the preset overrides them, in which case they have a
+`*`. A dash means the model leaves the setting unspecified. Use ↑/↓ or j/k to
+select a row, Enter to edit, Del to restore inheritance, and / to filter by
+setting name. Ctrl+U clears the edit field and Esc returns to the dashboard.
+Raw flags take precedence over matching preset settings.
 
 Before this layout, several shortcut rows preceded the selected preset and readout.
 The current [wide frame](tests/fixtures/dashboard-wide.txt) and

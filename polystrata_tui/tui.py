@@ -367,9 +367,12 @@ class Panel:
         message = ''
         failed = False
 
-        def grid_size():
+        def grid_layout():
             height, width = self.screen.getmaxyx()
-            return (height - 6 - self.prompt_rows) // (3 if width < 78 else 1)
+            value_col = min(38, width - 18)
+            row_height = 2 if value_col < 38 else 1
+            count = max(0, (height - 6 - self.prompt_rows) // row_height)
+            return value_col, row_height, count
 
         def draw():
             nonlocal start
@@ -382,34 +385,30 @@ class Panel:
             title = 'ADVANCED SETTINGS' if advanced else 'PRESET SETTINGS'
             self.line(0, f'{title} / {name}', curses.A_BOLD | self.heading)
             self.line(1, f"Model: {data['model']}" + (f' / Filter: {query}' if query else ''))
-            stacked = width < 78
-            value_col = 38
-            model_col = (width + value_col) // 2
-            if not stacked:
-                self.line(3, '  Setting', self.heading)
-                self.line(3, 'Preset override', self.heading, col=value_col)
-                self.line(3, 'Model value', self.heading, col=model_col)
-            count = max(0, grid_size())
+            self.line(2, '* preset override')
+            value_col, row_height, count = grid_layout()
+            self.line(3, '  Setting', self.heading)
+            self.line(3, 'Value', self.heading, col=value_col)
             start = max(0, min(start, index, len(items) - count), index - count + 1)
             if not items:
                 self.line(4, 'No matching settings.')
             for position, item in enumerate(items[start:start + count], start):
                 key = item['key']
-                model = display_number(key, inherited[key]) if key in inherited else '—'
                 if key == 'raw_flags':
-                    override = shlex.join(data['raw_flags']) or '—'
+                    value = shlex.join(data['raw_flags'])
+                    overridden = bool(value)
+                    value = value or '—'
                 else:
-                    override = display_number(key, data['overrides'][key]) if key in data['overrides'] else 'Inherit'
+                    overridden = key in data['overrides']
+                    value = display_number(key, data['overrides'].get(key, inherited.get(key, '—')))
                 attr = curses.A_REVERSE | self.accent if position == index else 0
-                row = 4 + (position - start) * (3 if stacked else 1)
-                self.line(row, ('> ' if position == index else '  ') + key, attr,
-                          width=None if stacked else value_col - 2)
-                if stacked:
-                    self.line(row + 1, '  Preset: ' + override, attr)
-                    self.line(row + 2, '  Model:  ' + model, attr)
-                else:
-                    self.line(row, override, attr, col=value_col, width=model_col - value_col - 1)
-                    self.line(row, model, attr, col=model_col)
+                row = 4 + (position - start) * row_height
+                marker = '> ' if position == index else '  '
+                for offset, label in enumerate(wrap_text(key, value_col - 4)):
+                    self.line(row + offset, (marker if offset == 0 else '  ') + label, attr)
+                if overridden:
+                    value = fit_text(value, width - value_col - 3) + ' *'
+                self.line(row, value, attr, col=value_col)
             if self.prompt_rows:
                 self.line(height - 1, 'Enter submit  Ctrl+U clear  Esc cancel')
             else:
@@ -440,7 +439,8 @@ class Panel:
                     continue
                 if key in (curses.KEY_UP, ord('k'), curses.KEY_DOWN, ord('j'),
                            curses.KEY_NPAGE, curses.KEY_PPAGE):
-                    step = {curses.KEY_NPAGE: grid_size(), curses.KEY_PPAGE: -grid_size(),
+                    _, _, count = grid_layout()
+                    step = {curses.KEY_NPAGE: count, curses.KEY_PPAGE: -count,
                             curses.KEY_UP: -1, ord('k'): -1}.get(key, 1)
                     index = max(0, min(len(items) - 1, index + step))
                     continue
@@ -448,16 +448,18 @@ class Panel:
                     continue
                 spec = items[index]
                 setting = spec['key']
-                current = data['overrides'].get(setting, '')
+                overridden = setting in data['overrides']
+                current = data['overrides'].get(setting, inherited.get(setting, ''))
                 if setting == 'raw_flags':
                     current = shlex.join(data['raw_flags'])
+                    overridden = bool(current)
                 elif not isinstance(current, str):
                     current = json.dumps(current)
                 value = ''
                 if key != curses.KEY_DC:
                     unit = f' ({VALUE_UNITS[setting]})' if setting in VALUE_UNITS else ''
                     value = self.prompt(f"{setting}{unit} {spec['constraints']}", current, draw)
-                if value is None or value == current:
+                if value is None or value == current or (not value and not overridden):
                     continue
                 args = ['presets', 'edit', name]
                 if not value:
